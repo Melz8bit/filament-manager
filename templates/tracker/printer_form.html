@@ -1,0 +1,70 @@
+{% extends 'base.html' %}
+
+{% block title %}{{ title }} — Filament Tracker{% endblock %}
+
+{% block content %}
+<div class="max-w-2xl">
+    <div class="mb-6 flex items-center gap-3">
+        <a href="{% url 'printer-list' %}" class="text-sm text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300">← Printers</a>
+        <span class="text-gray-300 dark:text-gray-600">/</span>
+        <h1 class="text-2xl font-bold text-gray-900 dark:text-gray-100">{{ title }}</h1>
+    </div>
+
+    <div class="bg-white rounded-xl shadow-sm border border-gray-200 p-6 dark:bg-gray-800 dark:border-gray-700">
+        <form method="post" novalidate>
+            {% csrf_token %}
+
+            {% if form.non_field_errors %}
+            <div class="mb-4 rounded-md bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700 dark:bg-red-950 dark:text-red-400 dark:border-red-900">
+                {{ form.non_field_errors }}
+            </div>
+            {% endif %}
+
+            <div class="grid grid-cols-1 gap-5">
+                <div>
+                    <label for="{{ form.name.id_for_label }}" class="block text-sm font-medium text-gray-700 dark:text-gray-300">Name</label>
+                    <div class="mt-1">{{ form.name }}</div>
+                    {% if form.name.errors %}<p class="mt-1 text-xs text-red-600 dark:text-red-400">{{ form.name.errors.0 }}</p>{% endif %}
+                </div>
+
+                <div>
+                    <label for="{{ form.ip_address.id_for_label }}" class="block text-sm font-medium text-gray-700 dark:text-gray-300">IP Address</label>
+                    <div class="mt-1">{{ form.ip_address }}</div>
+                    {% if form.ip_address.errors %}<p class="mt-1 text-xs text-red-600 dark:text-red-400">{{ form.ip_address.errors.0 }}</p>{% endif %}
+                </div>
+
+                <div>
+                    <label for="{{ form.access_code.id_for_label }}" class="block text-sm font-medium text-gray-700 dark:text-gray-300">Access Code</label>
+                    <div class="mt-1">{{ form.access_code }}</div>
+                    <p class="mt-1 text-xs text-gray-400 dark:text-gray-500">{{ form.fields.access_code.help_text }}</p>
+                    {% if form.access_code.errors %}<p class="mt-1 text-xs text-red-600 dark:text-red-400">{{ form.access_code.errors.0 }}</p>{% endif %}
+                </div>
+
+                <div>
+                    <label for="{{ form.serial_number.id_for_label }}" class="block text-sm font-medium text-gray-700 dark:text-gray-300">Serial Number</label>
+                    <div class="mt-1">{{ form.serial_number }}</div>
+                    {% if form.serial_number.errors %}<p class="mt-1 text-xs text-red-600 dark:text-red-400">{{ form.serial_number.errors.0 }}</p>{% endif %}
+                </div>
+
+                <div class="flex items-center gap-2">
+                    {{ form.is_active }}
+                    <label for="{{ form.is_active.id_for_label }}" class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                        Actively monitor this printer
+                    </label>
+                </div>
+            </div>
+
+            <div class="mt-6 flex items-center justify-end gap-3">
+                <a href="{% url 'printer-list' %}"
+                   class="rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 transition-colors dark:bg-gray-800 dark:text-gray-300 dark:border-gray-600 dark:hover:bg-gray-700">
+                    Cancel
+                </a>
+                <button type="submit"
+                        class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-indigo-700 transition-colors">
+                    Save Printer
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}

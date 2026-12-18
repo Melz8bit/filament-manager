@@ -1,0 +1,87 @@
+<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+    {% for printer in printers %}
+    <div class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden dark:bg-gray-800 dark:border-gray-700">
+        <div class="p-4">
+            <div class="flex items-center justify-between">
+                <div class="flex items-center gap-2">
+                    <span class="h-2.5 w-2.5 rounded-full flex-shrink-0 {% if printer.is_connected %}bg-green-500{% else %}bg-gray-300 dark:bg-gray-600{% endif %}"></span>
+                    <span class="font-semibold text-gray-900 dark:text-gray-100">{{ printer.name }}</span>
+                </div>
+                {% if not printer.is_active %}
+                <span class="text-xs px-1.5 py-0.5 rounded-full bg-gray-100 text-gray-500 dark:bg-gray-700 dark:text-gray-400">Disabled</span>
+                {% elif not printer.is_connected %}
+                <span class="text-xs px-1.5 py-0.5 rounded-full bg-gray-100 text-gray-500 dark:bg-gray-700 dark:text-gray-400">Offline</span>
+                {% elif printer.is_printing %}
+                <span class="text-xs px-1.5 py-0.5 rounded-full bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-400">Printing</span>
+                {% elif printer.gcode_state == "FAILED" %}
+                <span class="text-xs px-1.5 py-0.5 rounded-full bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-400">Failed</span>
+                {% else %}
+                <span class="text-xs px-1.5 py-0.5 rounded-full bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-400">Idle</span>
+                {% endif %}
+            </div>
+
+            {% if printer.is_connected and printer.is_printing %}
+            <p class="mt-2 text-sm text-gray-700 truncate dark:text-gray-300">{{ printer.subtask_name|default:"—" }}</p>
+            {% if printer.total_layers %}
+            <div class="mt-2">
+                <div class="flex justify-between text-xs text-gray-500 mb-1 dark:text-gray-400">
+                    <span>Layer {{ printer.current_layer|default:"?" }} of {{ printer.total_layers }}</span>
+                    <span>{{ printer.progress_percent|floatformat:0 }}%</span>
+                </div>
+                <div class="w-full bg-gray-100 rounded-full h-2 dark:bg-gray-700">
+                    <div class="h-2 rounded-full bg-indigo-500 transition-all duration-300"
+                         style="width: {{ printer.progress_percent|floatformat:0 }}%"></div>
+                </div>
+            </div>
+            {% endif %}
+            {% endif %}
+
+            {% if printer.is_connected %}
+            <div class="mt-2 flex items-center gap-3 text-xs text-gray-400 dark:text-gray-500">
+                {% if printer.nozzle_temp %}<span>Nozzle {{ printer.nozzle_temp|floatformat:0 }}°C</span>{% endif %}
+                {% if printer.bed_temp %}<span>Bed {{ printer.bed_temp|floatformat:0 }}°C</span>{% endif %}
+            </div>
+            {% if printer.ams_trays %}
+            <div class="mt-2 flex flex-wrap gap-1.5">
+                {% for tray in printer.ams_trays %}
+                {% if tray.is_empty %}
+                <span class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs bg-gray-50 text-gray-400 border border-dashed border-gray-300 dark:bg-gray-800 dark:text-gray-500 dark:border-gray-600">
+                    <span class="w-2 h-2 rounded-full inline-block flex-shrink-0 border border-dashed border-gray-300 dark:border-gray-600"></span>
+                    {{ tray.slot }}: Empty
+                </span>
+                {% else %}
+                <span class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-400">
+                    <span class="w-2 h-2 rounded-full inline-block flex-shrink-0" style="background-color: {{ tray.color_hex }}"></span>
+                    {{ tray.slot }}: {{ tray.material }}
+                </span>
+                {% endif %}
+                {% endfor %}
+            </div>
+            {% endif %}
+            {% endif %}
+
+            {% if printer.last_seen_at %}
+            <p class="mt-2 text-xs text-gray-400 dark:text-gray-500">Last update {{ printer.last_seen_at|timesince }} ago</p>
+            {% endif %}
+        </div>
+        <div class="border-t border-gray-100 flex divide-x divide-gray-100 dark:border-gray-700 dark:divide-gray-700">
+            <a href="{% url 'printer-edit' printer.pk %}"
+               class="flex-1 py-2 text-center text-xs text-gray-500 hover:bg-gray-50 hover:text-gray-900 transition-colors dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-gray-100">
+                Edit
+            </a>
+            <form method="post" action="{% url 'printer-delete' printer.pk %}" class="flex-1"
+                  onsubmit="return confirm('Remove {{ printer.name }}? This only stops monitoring it \u2014 nothing on the printer itself changes.')">
+                {% csrf_token %}
+                <button type="submit" class="w-full py-2 text-xs text-red-400 hover:bg-red-50 hover:text-red-600 transition-colors dark:hover:bg-red-950 dark:hover:text-red-400">
+                    Delete
+                </button>
+            </form>
+        </div>
+    </div>
+    {% empty %}
+    <div class="sm:col-span-2 rounded-xl border border-dashed border-gray-300 bg-white p-12 text-center dark:bg-gray-800 dark:border-gray-600">
+        <p class="text-sm font-medium text-gray-500 dark:text-gray-400">No printers yet</p>
+        <p class="mt-1 text-sm text-gray-400 dark:text-gray-500">Add one with its LAN Only Mode IP, access code and serial number.</p>
+    </div>
+    {% endfor %}
+</div>

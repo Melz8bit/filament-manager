@@ -165,3 +165,42 @@ class PrintSpool(models.Model):
     slicer_hex = models.CharField(max_length=7, blank=True)
     slicer_material = models.CharField(max_length=50, blank=True)
     grams_returned = models.FloatField(default=0)
+
+
+class Printer(models.Model):
+    """A Bambu Lab printer reachable on the local network (LAN Only Mode required).
+    Connection details authenticate the local MQTT status feed; status_* fields are
+    the latest snapshot written by the printer_listener management command, not
+    user-editable data."""
+
+    name = models.CharField(max_length=100)
+    ip_address = models.GenericIPAddressField()
+    access_code = models.CharField(max_length=50)
+    serial_number = models.CharField(max_length=50, unique=True)
+    is_active = models.BooleanField(default=True, help_text="Uncheck to stop the listener from connecting to this printer.")
+
+    # Latest status snapshot — written by printer_listener, not the user.
+    is_connected = models.BooleanField(default=False)
+    gcode_state = models.CharField(max_length=20, blank=True)
+    print_type = models.CharField(max_length=20, blank=True)
+    subtask_name = models.CharField(max_length=200, blank=True)
+    current_layer = models.PositiveIntegerField(null=True, blank=True)
+    total_layers = models.PositiveIntegerField(null=True, blank=True)
+    progress_percent = models.FloatField(null=True, blank=True)
+    nozzle_temp = models.FloatField(null=True, blank=True)
+    bed_temp = models.FloatField(null=True, blank=True)
+    ams_trays = models.JSONField(default=list, blank=True)
+    last_seen_at = models.DateTimeField(null=True, blank=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+    @property
+    def is_printing(self):
+        return self.gcode_state in ("RUNNING", "PAUSE")

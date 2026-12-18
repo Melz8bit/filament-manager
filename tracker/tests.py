@@ -9,7 +9,8 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
-from .models import PrintLog, PrintSpool, Spool
+from .bambu_status import extract_ams_trays, extract_status_fields
+from .models import PrintLog, PrintSpool, Printer, Spool
 from .parsers import estimate_remaining_by_layer
 from .utils import rank_spools_by_material_and_color, generate_spool_label_png
 
@@ -655,3 +656,138 @@ class SpoolMarkEmptyViewTests(TestCase):
         response = self.client.get(reverse("spool-list"))
         html = response.content.decode()
         self.assertIn(f'hx-post="{reverse("spool-mark-empty", args=[self.spool.pk])}"', html)
+
+
+# A trimmed-but-real shape of a Bambu Lab printer's merged local-MQTT status —
+# captured live from a P1S via a 'pushall' request (see 2026-12-18 session log).
+# Field names/nesting here are verified, not guessed.
+REAL_PUSHALL_PAYLOAD = {
+    "print": {
+        "nozzle_temper": 28.4375,
+        "bed_temper": 25.40625,
+        "mc_percent": 57,
+        "gcode_state": "RUNNING",
+        "print_type": "local",
+        "subtask_name": "MagicalAthlete-Insert-Split_Trophies",
+        "layer_num": 65,
+        "total_layer_num": 115,
+        "ams": {
+            "ams": [
+                {
+                    "id": "0",
+                    "tray": [
+                        {"id": "0", "tray_type": "PLA", "tray_color": "000000FF"},
+                        {"id": "1", "tray_type": "PLA", "tray_color": "F4EE2AFF"},
+                        {"id": "2", "tray_type": ""},  # empty slot
+                        {"id": "3", "tray_type": "PLA", "tray_color": "F4A925FF"},
+                    ],
+                }
+            ],
+        },
+        "vt_tray": {"tray_type": "PLA", "tray_color": "FFFFFFFF"},
+    }
+}
+
+
+class BambuStatusParsingTests(TestCase):
+    """extract_status_fields/extract_ams_trays are pure functions (no network I/O),
+    tested against a verified-real payload shape rather than a guessed one."""
+
+    def test_extract_status_fields(self):
+        fields = extract_status_fields(REAL_PUSHALL_PAYLOAD)
+        self.assertEqual(fields["gcode_state"], "RUNNING")
+        self.assertEqual(fields["subtask_name"], "MagicalAthlete-Insert-Split_Trophies")
+        self.assertEqual(fields["current_layer"], 65)
+        self.assertEqual(fields["total_layers"], 115)
+        self.assertEqual(fields["progress_percent"], 57)
+        self.assertEqual(fields["nozzle_temp"], 28.4375)
+        self.assertEqual(fields["bed_temp"], 25.40625)
+
+    def test_extract_ams_trays_shows_empty_slots_explicitly_and_strips_alpha(self):
+        trays = extract_ams_trays(REAL_PUSHALL_PAYLOAD)
+        # 4 AMS slots (one empty) + 1 external (vt_tray) = 5 — empty slots are shown,
+        # not silently dropped, so the UI can say exactly which slot has nothing in it.
+        self.assertEqual(len(trays), 5)
+
+        by_slot = {t["slot"]: t for t in trays}
+        self.assertFalse(by_slot["Slot 1"]["is_empty"])
+        self.assertEqual(by_slot["Slot 1"]["color_hex"], "#000000")  # alpha channel (FF) stripped
+        self.assertTrue(by_slot["Slot 3"]["is_empty"])
+        self.assertEqual(by_slot["Slot 3"]["material"], "")
+        self.assertEqual(by_slot["Slot 3"]["color_hex"], "")
+        self.assertFalse(by_slot["External"]["is_empty"])
+        self.assertEqual(by_slot["External"]["color_hex"], "#FFFFFF")
+
+    def test_extract_ams_trays_slot_numbers_are_1_indexed(self):
+        # Bambu's API is 0-indexed internally (tray id "0".."3"); the UI should match
+        # what the printer's own screen / Bambu Handy shows, which is 1-indexed.
+        trays = extract_ams_trays(REAL_PUSHALL_PAYLOAD)
+        slot_labels = {t["slot"] for t in trays}
+        self.assertIn("Slot 1", slot_labels)
+        self.assertIn("Slot 4", slot_labels)
+        self.assertNotIn("Slot 0", slot_labels)
+
+    def test_extract_status_fields_handles_missing_ams_gracefully(self):
+        fields = extract_status_fields({"print": {"gcode_state": "IDLE"}})
+        self.assertEqual(fields["gcode_state"], "IDLE")
+        self.assertEqual(fields["ams_trays"], [])
+        self.assertIsNone(fields["current_layer"])
+
+
+class PrinterViewsTests(TestCase):
+    """CRUD + status display for the Printer model — not the live MQTT connection
+    itself, which isn't something an automated test suite can exercise."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="tester10", password="pw")
+        self.client.force_login(self.user)
+        self.printer = Printer.objects.create(
+            name="P1S",
+            ip_address="192.168.1.200",
+            access_code="test-access-code",
+            serial_number="TEST-SERIAL-P1S",
+            is_connected=True,
+            gcode_state="RUNNING",
+            subtask_name="Test Print",
+            current_layer=65,
+            total_layers=115,
+            progress_percent=57,
+        )
+
+    def test_printer_list_shows_live_status(self):
+        response = self.client.get(reverse("printer-list"))
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode()
+        self.assertIn("P1S", html)
+        self.assertIn("Test Print", html)
+        self.assertIn("Layer 65 of 115", html)
+
+    def test_printer_status_partial_reflects_db_without_full_page_reload(self):
+        response = self.client.get(reverse("printer-status-partial"))
+        html = response.content.decode()
+        self.assertIn("P1S", html)
+        # Partial should not re-render the page chrome
+        self.assertNotIn("<nav", html)
+
+    def test_add_printer(self):
+        response = self.client.post(reverse("printer-add"), {
+            "name": "A1 Mini",
+            "ip_address": "192.168.1.201",
+            "access_code": "test-access-code-2",
+            "serial_number": "TEST-SERIAL-A1MINI",
+            "is_active": "on",
+        })
+        self.assertRedirects(response, reverse("printer-list"))
+        self.assertTrue(Printer.objects.filter(serial_number="TEST-SERIAL-A1MINI").exists())
+
+    def test_delete_printer(self):
+        response = self.client.post(reverse("printer-delete", args=[self.printer.pk]))
+        self.assertRedirects(response, reverse("printer-list"))
+        self.assertFalse(Printer.objects.filter(pk=self.printer.pk).exists())
+
+    def test_offline_printer_shows_offline_badge(self):
+        self.printer.is_connected = False
+        self.printer.save()
+        response = self.client.get(reverse("printer-list"))
+        html = response.content.decode()
+        self.assertIn("Offline", html)

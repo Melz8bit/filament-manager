@@ -27,8 +27,8 @@ from django.db import transaction
 from django.db.models import Exists, OuterRef, Sum
 from django.db.models.functions import TruncDate, TruncWeek
 
-from .forms import SpoolForm, FilamentProductForm, AccountForm, PrintSaleForm
-from .models import Spool, PrintLog, PrintSpool, FilamentProduct, PrintSale
+from .forms import SpoolForm, FilamentProductForm, AccountForm, PrintSaleForm, PrinterForm
+from .models import Spool, PrintLog, PrintSpool, FilamentProduct, PrintSale, Printer
 
 
 class AccountView(LoginRequiredMixin, UpdateView):
@@ -748,6 +748,48 @@ class FilamentProductDeleteView(LoginRequiredMixin, View):
     def post(self, request, pk):
         get_object_or_404(FilamentProduct, pk=pk).delete()
         return redirect("filament-product-list")
+
+
+class PrinterListView(LoginRequiredMixin, ListView):
+    model = Printer
+    template_name = "tracker/printer_list.html"
+    context_object_name = "printers"
+
+
+class PrinterStatusPartialView(LoginRequiredMixin, View):
+    """Just the status cards, for HTMX polling refresh — the printer_listener
+    management command updates these rows independently in the background."""
+    def get(self, request):
+        return render(request, "tracker/partials/printer_status_cards.html", {
+            "printers": Printer.objects.all(),
+        })
+
+
+class PrinterCreateView(LoginRequiredMixin, CreateView):
+    model = Printer
+    form_class = PrinterForm
+    template_name = "tracker/printer_form.html"
+    success_url = reverse_lazy("printer-list")
+
+    def get_context_data(self, **kwargs):
+        return super().get_context_data(title="Add Printer", **kwargs)
+
+
+class PrinterUpdateView(LoginRequiredMixin, UpdateView):
+    model = Printer
+    form_class = PrinterForm
+    template_name = "tracker/printer_form.html"
+    success_url = reverse_lazy("printer-list")
+
+    def get_context_data(self, **kwargs):
+        return super().get_context_data(title=f"Edit {self.object}", **kwargs)
+
+
+class PrinterDeleteView(LoginRequiredMixin, View):
+    def post(self, request, pk):
+        get_object_or_404(Printer, pk=pk).delete()
+        messages.success(request, "Printer removed.")
+        return redirect("printer-list")
 
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB

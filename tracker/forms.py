@@ -1,6 +1,6 @@
 from django import forms
 from django.contrib.auth.models import User
-from .models import Spool, FilamentProduct, PrintSale
+from .models import Spool, FilamentProduct, PrintSale, Printer
 
 _input_cls = (
     'block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm '
@@ -94,4 +94,20 @@ class FilamentProductForm(forms.ModelForm):
             }),
             'full_weight_g': forms.NumberInput(attrs={'class': _input_cls}),
             'diameter_mm': forms.NumberInput(attrs={'class': _input_cls, 'step': '0.01'}),
+        }
+
+
+class PrinterForm(forms.ModelForm):
+    class Meta:
+        model = Printer
+        fields = ['name', 'ip_address', 'access_code', 'serial_number', 'is_active']
+        widgets = {
+            'name': forms.TextInput(attrs={'class': _input_cls, 'placeholder': 'e.g. A1 Mini'}),
+            'ip_address': forms.TextInput(attrs={'class': _input_cls, 'placeholder': 'e.g. 192.168.1.100'}),
+            'access_code': forms.TextInput(attrs={'class': _input_cls, 'placeholder': 'From the printer\u2019s Network settings screen'}),
+            'serial_number': forms.TextInput(attrs={'class': _input_cls}),
+            'is_active': forms.CheckboxInput(attrs={'class': 'rounded border-gray-300 text-indigo-600 focus:ring-indigo-500'}),
+        }
+        help_texts = {
+            'access_code': 'Regenerates whenever LAN Only Mode is toggled \u2014 update it here if the connection drops.',
         }

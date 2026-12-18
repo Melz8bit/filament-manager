@@ -9,5 +9,12 @@ services:
     env_file:
       - .env.production
 
+  printer-listener:
+    build: .
+    restart: unless-stopped
+    command: python manage.py printer_listener
+    env_file:
+      - .env.production
+
 volumes:
   uploads:

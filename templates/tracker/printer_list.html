@@ -1,0 +1,20 @@
+{% extends 'base.html' %}
+
+{% block title %}Printers — Filament Tracker{% endblock %}
+
+{% block content %}
+<div class="flex items-center justify-between mb-6">
+    <div>
+        <h1 class="text-2xl font-bold text-gray-900 dark:text-gray-100">Printers</h1>
+        <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">Live status from each printer's local network connection — requires LAN Only Mode.</p>
+    </div>
+    <a href="{% url 'printer-add' %}"
+       class="inline-flex items-center rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-indigo-700 transition-colors">
+        + Add Printer
+    </a>
+</div>
+
+<div hx-get="{% url 'printer-status-partial' %}" hx-trigger="every 5s" hx-swap="innerHTML">
+    {% include "tracker/partials/printer_status_cards.html" %}
+</div>
+{% endblock %}

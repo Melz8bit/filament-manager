@@ -1,0 +1,74 @@
+"""Pure parsing of Bambu Lab's local MQTT status payloads — no network I/O here, so
+this is unit-testable against a captured real payload. The printer sends partial
+delta updates most of the time (only changed fields), so callers are expected to
+maintain an accumulated dict across messages (see printer_listener.py) and pass the
+merged result in here once a field snapshot is wanted."""
+
+
+def extract_status_fields(merged):
+    """merged: the accumulated {"print": {...}} dict for one printer, built by
+    merging every message's keys into a running dict (printer_listener.py does this).
+    Returns a flat dict of the fields that map directly onto Printer's status columns."""
+    p = merged.get("print", {})
+    return {
+        "gcode_state": p.get("gcode_state", ""),
+        "print_type": p.get("print_type", ""),
+        "subtask_name": p.get("subtask_name", ""),
+        "current_layer": p.get("layer_num"),
+        "total_layers": p.get("total_layer_num"),
+        "progress_percent": p.get("mc_percent"),
+        "nozzle_temp": p.get("nozzle_temper"),
+        "bed_temp": p.get("bed_temper"),
+        "ams_trays": extract_ams_trays(merged),
+    }
+
+
+def extract_ams_trays(merged):
+    """Flattens every AMS unit's tray list (plus the external/vt_tray spool holder,
+    if present) into a list of {slot, color_hex, material, is_empty} for display —
+    includes empty slots (rather than skipping them) so the UI can show exactly
+    which physical slot has nothing loaded, not just how many are filled.
+
+    Slot labels are 1-indexed ("Slot 1"..."Slot 4") to match what the printer's own
+    screen and Bambu Handy/Studio show — Bambu's API itself is 0-indexed internally."""
+    p = merged.get("print", {})
+    ams_units = p.get("ams", {}).get("ams", [])
+    multi_unit = len(ams_units) > 1
+    trays = []
+
+    for unit in ams_units:
+        unit_id = unit.get("id", "?")
+        for tray in unit.get("tray", []):
+            tray_type = tray.get("tray_type", "")
+            try:
+                slot_num = int(tray.get("id", -1)) + 1
+            except (TypeError, ValueError):
+                slot_num = tray.get("id", "?")
+            label = f"AMS {int(unit_id) + 1} · Slot {slot_num}" if multi_unit else f"Slot {slot_num}"
+            trays.append({
+                "slot": label,
+                "color_hex": _strip_alpha(tray.get("tray_color", "")) if tray_type else "",
+                "material": tray_type,
+                "is_empty": not bool(tray_type),
+            })
+
+    vt_tray = p.get("vt_tray")
+    if vt_tray:
+        tray_type = vt_tray.get("tray_type", "")
+        trays.append({
+            "slot": "External",
+            "color_hex": _strip_alpha(vt_tray.get("tray_color", "")) if tray_type else "",
+            "material": tray_type,
+            "is_empty": not bool(tray_type),
+        })
+
+    return trays
+
+
+def _strip_alpha(hex_color):
+    """Bambu reports tray color as 8-digit RRGGBBAA; the app's color fields are
+    6-digit RRGGBB everywhere else (same truncation parse_3mf/parse_gcode already do)."""
+    hex_color = (hex_color or "").strip()
+    if len(hex_color) == 8:
+        hex_color = hex_color[:6]
+    return f"#{hex_color}" if hex_color and not hex_color.startswith("#") else hex_color
