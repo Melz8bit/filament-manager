@@ -10,7 +10,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
-from .bambu_commands import _slot_label_to_ids, _to_bambu_color
+from .bambu_commands import _slot_label_to_ids, _to_bambu_color, _tray_info_idx_for_material
 from .bambu_status import extract_ams_trays, extract_status_fields
 from .models import PrintLog, PrintSpool, Printer, PrinterSlotAssignment, Spool
 from .parsers import estimate_remaining_by_layer
@@ -917,3 +917,19 @@ class BambuCommandsTests(TestCase):
 
     def test_to_bambu_color_passes_through_already_8_digit(self):
         self.assertEqual(_to_bambu_color("147BD1FF"), "147BD1FF")
+
+    def test_tray_info_idx_known_materials(self):
+        """Regression: the first write hardcoded 'GFA00' ('Bambu PLA Basic')
+        regardless of actual material — confirmed on real hardware that Bambu
+        Studio's displayed material comes from this field, not tray_type, so a
+        PETG spool showed as PLA in Studio despite tray_type correctly saying PETG."""
+        self.assertEqual(_tray_info_idx_for_material("PLA"), "GFL99")
+        self.assertEqual(_tray_info_idx_for_material("PETG"), "GFG99")
+        self.assertEqual(_tray_info_idx_for_material("petg"), "GFG99")  # case-insensitive
+        self.assertEqual(_tray_info_idx_for_material("ABS"), "GFB99")
+        self.assertEqual(_tray_info_idx_for_material("TPU"), "GFU99")
+
+    def test_tray_info_idx_unknown_material_returns_empty_not_a_guess(self):
+        self.assertEqual(_tray_info_idx_for_material("Wood Fill"), "")
+        self.assertEqual(_tray_info_idx_for_material(""), "")
+        self.assertEqual(_tray_info_idx_for_material(None), "")
