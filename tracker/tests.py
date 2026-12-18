@@ -13,7 +13,7 @@ from django.utils import timezone
 from .bambu_commands import _slot_label_to_ids, _to_bambu_color, _tray_info_idx_for_material
 from .bambu_status import extract_ams_trays, extract_status_fields
 from .models import PrintLog, PrintSpool, Printer, PrinterSlotAssignment, Spool
-from .parsers import estimate_remaining_by_layer
+from .parsers import estimate_remaining_by_layer, parse_gcode
 from .utils import rank_spools_by_material_and_color, generate_spool_label_png
 
 FIXTURE_3MF = "uploads/prints/000ratonelectrico.gcode.3mf"
@@ -933,3 +933,59 @@ class BambuCommandsTests(TestCase):
         self.assertEqual(_tray_info_idx_for_material("Wood Fill"), "")
         self.assertEqual(_tray_info_idx_for_material(""), "")
         self.assertEqual(_tray_info_idx_for_material(None), "")
+
+
+class ParseGcodeTests(TestCase):
+    """parse_gcode() had no direct unit tests before this — the gap that let the
+    single-color fallback bug go unnoticed. Multi-color snippet is synthetic (kept
+    small/fast); the single-color case is the exact header shape from a real A1
+    Mini print (2026-12-18 session) that returned zero results before the fix."""
+
+    def test_multi_color_header(self):
+        gcode = (
+            "; filament used [g] = 10.5,0,20.25\n"
+            "; filament_colour = #FF0000,#00FF00,#0000FF\n"
+            "; filament_type = PLA,PETG,ABS\n"
+        ).encode()
+        slots = parse_gcode(BytesIO(gcode))
+        # Slot index 1 (0g) is correctly excluded, not returned as a zero-gram entry
+        self.assertEqual(len(slots), 2)
+        by_slot = {s["ams_slot"]: s for s in slots}
+        self.assertEqual(by_slot["Slot 1"]["grams"], 10.5)
+        self.assertEqual(by_slot["Slot 1"]["hex"], "#FF0000")
+        self.assertEqual(by_slot["Slot 1"]["material"], "PLA")
+        self.assertEqual(by_slot["Slot 3"]["grams"], 20.25)
+        self.assertEqual(by_slot["Slot 3"]["material"], "ABS")
+        self.assertNotIn("Slot 2", by_slot)
+
+    def test_single_color_header_falls_back_to_total_filament_weight(self):
+        """Regression: single-color Bambu Studio output never emits the per-slot
+        'filament used [g]' line at all — only this colon-separated total — which
+        previously made parse_gcode() return zero results for every single-color
+        print (would have affected both Stage 2's auto-fetch and manual uploads)."""
+        gcode = (
+            "; total filament length [mm] : 1123.80\n"
+            "; total filament volume [cm^3] : 2703.05\n"
+            "; total filament weight [g] : 3.57\n"
+            "; filament_colour = #F7D959\n"
+            "; filament_type = PLA\n"
+        ).encode()
+        slots = parse_gcode(BytesIO(gcode))
+        self.assertEqual(len(slots), 1)
+        self.assertEqual(slots[0]["grams"], 3.57)
+        self.assertEqual(slots[0]["hex"], "#F7D959")
+        self.assertEqual(slots[0]["material"], "PLA")
+        self.assertEqual(slots[0]["ams_slot"], "Slot 1")
+
+    def test_multi_slot_line_takes_priority_over_total_weight_fallback(self):
+        """If both lines somehow appear, the real per-slot breakdown should win —
+        the fallback only fires when grams_by_slot is still empty."""
+        gcode = (
+            "; filament used [g] = 10.5,20.25\n"
+            "; total filament weight [g] : 999\n"
+            "; filament_colour = #FF0000,#00FF00\n"
+            "; filament_type = PLA,PLA\n"
+        ).encode()
+        slots = parse_gcode(BytesIO(gcode))
+        self.assertEqual(len(slots), 2)
+        self.assertEqual({s["grams"] for s in slots}, {10.5, 20.25})

@@ -23,6 +23,14 @@ def parse_gcode(file_obj):
                     grams_by_slot[i] = grams_by_slot.get(i, 0.0) + float(g)
                 except ValueError:
                     pass
+        elif line.startswith("; total filament weight [g]") and not grams_by_slot:
+            # Single-color prints never emit the per-slot "filament used [g]" line at
+            # all (confirmed against a real single-color A1 Mini print) — only this
+            # colon-separated total. With exactly one material, all of it is slot 0.
+            try:
+                grams_by_slot[0] = float(line.split(":")[1].strip())
+            except (IndexError, ValueError):
+                pass
         elif line.startswith("; filament_colour") and not hex_list:
             hex_list = [x.strip() for x in line.split("=")[1].split(",")]
         elif line.startswith("; filament_type") and not material_list:
@@ -36,7 +44,12 @@ def parse_gcode(file_obj):
         if not hex_val.startswith("#"):
             hex_val = "#" + hex_val
         hex_val = hex_val[:7]  # drop alpha channel if present (RRGGBBAA -> RRGGBB)
-        results.append({"grams": grams, "hex": hex_val, "material": material})
+        # Slot index i is the same 0-indexed AMS tray/tool index Bambu's local API
+        # reports (confirmed empirically) — "Slot {i+1}" matches PrinterSlotAssignment's
+        # 1-indexed labels exactly, letting Stage 2 auto-assign by the real slot used
+        # rather than guessing from color. Additive field; existing callers that only
+        # read grams/hex/material are unaffected.
+        results.append({"grams": grams, "hex": hex_val, "material": material, "ams_slot": f"Slot {i + 1}"})
 
     return results
 
