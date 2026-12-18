@@ -28,6 +28,7 @@ from django.db.models import Exists, OuterRef, Sum
 from django.db.models.functions import TruncDate, TruncWeek
 
 from .forms import SpoolForm, FilamentProductForm, AccountForm, PrintSaleForm, PrinterForm
+from .bambu_commands import push_filament_setting
 from .models import Spool, PrintLog, PrintSpool, FilamentProduct, PrintSale, Printer, PrinterSlotAssignment
 
 
@@ -847,16 +848,35 @@ class PrinterSlotsView(LoginRequiredMixin, View):
     def post(self, request, pk):
         printer = get_object_or_404(Printer, pk=pk)
         labels = self._slot_labels(printer)
+        assigned_spools = {}  # label -> Spool, only where one was actually selected
 
         with transaction.atomic():
             for i, label in enumerate(labels):
                 spool_id = request.POST.get(f"spool_{i}", "").strip()
-                PrinterSlotAssignment.objects.update_or_create(
+                assignment, _ = PrinterSlotAssignment.objects.update_or_create(
                     printer=printer, slot=label,
                     defaults={"spool_id": spool_id or None},
                 )
+                if assignment.spool_id:
+                    assigned_spools[label] = assignment.spool
 
         messages.success(request, f"Spool assignments saved for {printer.name}.")
+
+        # Best-effort: push each assigned spool's real color/material back to the
+        # printer so Bambu Studio/Handy's own display matches our mapping. Needs
+        # Developer Mode in addition to LAN Only Mode — failing here never blocks the
+        # save above, which is the part that actually matters for inventory tracking.
+        push_failures = []
+        for label, spool in assigned_spools.items():
+            ok, detail = push_filament_setting(printer, label, spool)
+            if not ok:
+                push_failures.append(f"{label}: {detail}")
+        if push_failures:
+            messages.warning(
+                request,
+                f"Saved, but couldn't update the printer's own display for: {'; '.join(push_failures)}",
+            )
+
         return redirect("printer-list")
 
 

@@ -2,6 +2,7 @@ import os
 import zipfile
 from decimal import Decimal
 from io import BytesIO
+from unittest import mock
 
 from django.contrib.auth.models import User
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -9,6 +10,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from .bambu_commands import _slot_label_to_ids, _to_bambu_color
 from .bambu_status import extract_ams_trays, extract_status_fields
 from .models import PrintLog, PrintSpool, Printer, PrinterSlotAssignment, Spool
 from .parsers import estimate_remaining_by_layer
@@ -848,7 +850,70 @@ class PrinterSlotAssignmentTests(TestCase):
         self.assertIn("SUNLU Black", html)
         self.assertIn("FT-SLOT01", html)
 
+    def test_status_page_swatch_uses_assigned_spools_color_not_printers_reported_color(self):
+        """Regression: the identity text was swapped to the assigned spool's brand/
+        color/SKU, but the color dot next to it was left using the printer's raw
+        reported color (tray.color_hex) instead of the spool's own color_hex, so an
+        assigned slot could show the right name next to the wrong-colored dot."""
+        self.assertNotEqual(self.spool.color_hex, "#000000")  # Slot 1 reports black — must differ to catch this
+        PrinterSlotAssignment.objects.create(printer=self.printer, slot="Slot 1", spool=self.spool)
+        response = self.client.get(reverse("printer-list"))
+        html = response.content.decode()
+        self.assertIn(f"background-color: {self.spool.color_hex}", html)
+        self.assertNotIn("background-color: #000000", html)
+
     def test_unassigned_slot_still_shows_generic_material(self):
         response = self.client.get(reverse("printer-list"))
         html = response.content.decode()
         self.assertIn("Slot 1: PLA", html)
+
+    def test_saving_assignments_attempts_to_push_to_the_printer(self):
+        """The actual MQTT write is mocked here — it's network I/O against real
+        hardware, verified empirically against both printers instead (see session
+        log); this just confirms the view calls it for each assigned slot and saves
+        regardless of the push's own result."""
+        with mock.patch("tracker.views.push_filament_setting", return_value=(True, "ok")) as mocked_push:
+            response = self.client.post(reverse("printer-slots", args=[self.printer.pk]), {
+                "spool_0": str(self.spool.pk), "spool_1": "", "spool_2": "",
+            })
+        self.assertRedirects(response, reverse("printer-list"))
+        mocked_push.assert_called_once_with(self.printer, "Slot 1", self.spool)
+
+    def test_a_failed_push_does_not_block_saving_the_assignment(self):
+        with mock.patch("tracker.views.push_filament_setting", return_value=(False, "printer rejected it")):
+            response = self.client.post(reverse("printer-slots", args=[self.printer.pk]), {
+                "spool_0": str(self.spool.pk), "spool_1": "", "spool_2": "",
+            })
+        self.assertRedirects(response, reverse("printer-list"))
+        assignment = PrinterSlotAssignment.objects.get(printer=self.printer, slot="Slot 1")
+        self.assertEqual(assignment.spool_id, self.spool.pk)
+
+    def test_unassigned_slots_are_not_pushed(self):
+        with mock.patch("tracker.views.push_filament_setting") as mocked_push:
+            self.client.post(reverse("printer-slots", args=[self.printer.pk]), {
+                "spool_0": "", "spool_1": "", "spool_2": "",
+            })
+        mocked_push.assert_not_called()
+
+
+class BambuCommandsTests(TestCase):
+    """Pure parsing/formatting helpers in bambu_commands.py — the actual MQTT write
+    itself was verified empirically against real hardware (A1 Mini + P1S, both with
+    Developer Mode enabled), not something an automated suite can exercise."""
+
+    def test_slot_label_to_ids_simple(self):
+        self.assertEqual(_slot_label_to_ids("Slot 1"), (0, 0))
+        self.assertEqual(_slot_label_to_ids("Slot 4"), (0, 3))
+
+    def test_slot_label_to_ids_multi_unit(self):
+        self.assertEqual(_slot_label_to_ids("AMS 2 · Slot 3"), (1, 2))
+
+    def test_slot_label_to_ids_external_is_not_writable(self):
+        self.assertIsNone(_slot_label_to_ids("External"))
+        self.assertIsNone(_slot_label_to_ids("garbage"))
+
+    def test_to_bambu_color_adds_alpha(self):
+        self.assertEqual(_to_bambu_color("#147bd1"), "147BD1FF")
+
+    def test_to_bambu_color_passes_through_already_8_digit(self):
+        self.assertEqual(_to_bambu_color("147BD1FF"), "147BD1FF")

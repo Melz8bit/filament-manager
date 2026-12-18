@@ -51,11 +51,12 @@
                 </span>
                 {% else %}
                 <span class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-400"
-                      {% if tray.assigned_spool %}title="Reported by printer: {{ tray.material }}"{% endif %}>
-                    <span class="w-2 h-2 rounded-full inline-block flex-shrink-0" style="background-color: {{ tray.color_hex }}"></span>
+                      {% if tray.assigned_spool %}title="Reported by printer: {{ tray.material }} {{ tray.color_hex }}"{% endif %}>
                     {% if tray.assigned_spool %}
+                    <span class="w-2 h-2 rounded-full inline-block flex-shrink-0" style="background-color: {{ tray.assigned_spool.color_hex }}"></span>
                     {{ tray.slot }}: {{ tray.assigned_spool.brand }} {{ tray.assigned_spool.color_name }}{% if tray.assigned_spool.sku %} [{{ tray.assigned_spool.sku }}]{% endif %}
                     {% else %}
+                    <span class="w-2 h-2 rounded-full inline-block flex-shrink-0" style="background-color: {{ tray.color_hex }}"></span>
                     {{ tray.slot }}: {{ tray.material }}
                     {% endif %}
                 </span>
