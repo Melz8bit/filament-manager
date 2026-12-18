@@ -204,3 +204,24 @@ class Printer(models.Model):
     @property
     def is_printing(self):
         return self.gcode_state in ("RUNNING", "PAUSE")
+
+
+class PrinterSlotAssignment(models.Model):
+    """Which physical Spool is currently loaded into a printer's AMS slot (or its
+    external spool holder). The printer's local API can only report a slot's color
+    and material — not a link back to a specific spool in the library — so this is
+    set by the user whenever they physically load a spool, not detected automatically.
+    Used to show the real spool identity on the status page, and will be what Stage 2
+    auto-assignment reads from."""
+
+    printer = models.ForeignKey(Printer, on_delete=models.CASCADE, related_name="slot_assignments")
+    slot = models.CharField(max_length=20)  # matches bambu_status.extract_ams_trays()'s labels: "Slot 1".."Slot 4", "External"
+    spool = models.ForeignKey(Spool, null=True, blank=True, on_delete=models.SET_NULL)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = [("printer", "slot")]
+        ordering = ["printer", "slot"]
+
+    def __str__(self):
+        return f"{self.printer.name} {self.slot} = {self.spool or 'unassigned'}"

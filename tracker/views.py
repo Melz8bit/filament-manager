@@ -28,7 +28,7 @@ from django.db.models import Exists, OuterRef, Sum
 from django.db.models.functions import TruncDate, TruncWeek
 
 from .forms import SpoolForm, FilamentProductForm, AccountForm, PrintSaleForm, PrinterForm
-from .models import Spool, PrintLog, PrintSpool, FilamentProduct, PrintSale, Printer
+from .models import Spool, PrintLog, PrintSpool, FilamentProduct, PrintSale, Printer, PrinterSlotAssignment
 
 
 class AccountView(LoginRequiredMixin, UpdateView):
@@ -750,10 +750,27 @@ class FilamentProductDeleteView(LoginRequiredMixin, View):
         return redirect("filament-product-list")
 
 
+def _enrich_printer_trays(printers):
+    """Attach each printer's current AMS trays, enriched with whichever Spool the
+    user has told the app is actually loaded there (PrinterSlotAssignment) — the
+    printer's own feed only knows color/material, not a link to the library."""
+    printers = list(printers)
+    for printer in printers:
+        assigned = {a.slot: a.spool for a in printer.slot_assignments.select_related("spool")}
+        printer.enriched_trays = [
+            {**tray, "assigned_spool": assigned.get(tray["slot"])}
+            for tray in printer.ams_trays
+        ]
+    return printers
+
+
 class PrinterListView(LoginRequiredMixin, ListView):
     model = Printer
     template_name = "tracker/printer_list.html"
     context_object_name = "printers"
+
+    def get_queryset(self):
+        return _enrich_printer_trays(super().get_queryset())
 
 
 class PrinterStatusPartialView(LoginRequiredMixin, View):
@@ -761,7 +778,7 @@ class PrinterStatusPartialView(LoginRequiredMixin, View):
     management command updates these rows independently in the background."""
     def get(self, request):
         return render(request, "tracker/partials/printer_status_cards.html", {
-            "printers": Printer.objects.all(),
+            "printers": _enrich_printer_trays(Printer.objects.all()),
         })
 
 
@@ -789,6 +806,57 @@ class PrinterDeleteView(LoginRequiredMixin, View):
     def post(self, request, pk):
         get_object_or_404(Printer, pk=pk).delete()
         messages.success(request, "Printer removed.")
+        return redirect("printer-list")
+
+
+class PrinterSlotsView(LoginRequiredMixin, View):
+    """Lets the user tell the app which physical spool is loaded into each of a
+    printer's AMS slots (plus its external holder) — not detectable from the printer
+    itself, which only reports color/material per slot, not a link to the library."""
+
+    def _slot_labels(self, printer):
+        # Slot list comes from the printer's own last-reported trays, so it adapts to
+        # whatever AMS configuration it actually has instead of assuming 4+external.
+        labels = [t["slot"] for t in printer.ams_trays]
+        return labels or ["Slot 1", "Slot 2", "Slot 3", "Slot 4", "External"]
+
+    def get(self, request, pk):
+        printer = get_object_or_404(Printer, pk=pk)
+        assignments = {a.slot: a.spool_id for a in printer.slot_assignments.all()}
+        trays_by_slot = {t["slot"]: t for t in printer.ams_trays}
+        all_spools = Spool.objects.filter(remaining_g__gt=0).order_by("brand", "color_name", "material")
+
+        slots = []
+        for i, label in enumerate(self._slot_labels(printer)):
+            tray = trays_by_slot.get(label, {})
+            slots.append({
+                "label": label,
+                "field_name": f"spool_{i}",
+                "reported_material": tray.get("material", ""),
+                "reported_color": tray.get("color_hex", ""),
+                "is_empty": tray.get("is_empty", True),
+                "assigned_spool_id": assignments.get(label),
+            })
+
+        return render(request, "tracker/printer_slots.html", {
+            "printer": printer,
+            "slots": slots,
+            "spools": all_spools,
+        })
+
+    def post(self, request, pk):
+        printer = get_object_or_404(Printer, pk=pk)
+        labels = self._slot_labels(printer)
+
+        with transaction.atomic():
+            for i, label in enumerate(labels):
+                spool_id = request.POST.get(f"spool_{i}", "").strip()
+                PrinterSlotAssignment.objects.update_or_create(
+                    printer=printer, slot=label,
+                    defaults={"spool_id": spool_id or None},
+                )
+
+        messages.success(request, f"Spool assignments saved for {printer.name}.")
         return redirect("printer-list")
 
 

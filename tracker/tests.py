@@ -10,7 +10,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from .bambu_status import extract_ams_trays, extract_status_fields
-from .models import PrintLog, PrintSpool, Printer, Spool
+from .models import PrintLog, PrintSpool, Printer, PrinterSlotAssignment, Spool
 from .parsers import estimate_remaining_by_layer
 from .utils import rank_spools_by_material_and_color, generate_spool_label_png
 
@@ -791,3 +791,64 @@ class PrinterViewsTests(TestCase):
         response = self.client.get(reverse("printer-list"))
         html = response.content.decode()
         self.assertIn("Offline", html)
+
+
+class PrinterSlotAssignmentTests(TestCase):
+    """The printer's own feed only reports color/material per slot — telling the app
+    which actual Spool is loaded is a separate, user-set mapping."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="tester11", password="pw")
+        self.client.force_login(self.user)
+        self.spool = _make_spool(brand="SUNLU", color_name="Black", sku="FT-SLOT01")
+        self.printer = Printer.objects.create(
+            name="P1S",
+            ip_address="192.168.1.202",
+            access_code="test-access-code-3",
+            serial_number="TEST-SERIAL-SLOTS",
+            is_connected=True,
+            ams_trays=[
+                {"slot": "Slot 1", "material": "PLA", "color_hex": "#000000", "is_empty": False},
+                {"slot": "Slot 2", "material": "", "color_hex": "", "is_empty": True},
+                {"slot": "External", "material": "PLA", "color_hex": "#FFFFFF", "is_empty": False},
+            ],
+        )
+
+    def test_slots_page_lists_slots_from_current_tray_data(self):
+        response = self.client.get(reverse("printer-slots", args=[self.printer.pk]))
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode()
+        self.assertIn("Slot 1", html)
+        self.assertIn("Slot 2", html)
+        self.assertIn("External", html)
+        self.assertIn("FT-SLOT01", html)  # the spool is offered as an option
+
+    def test_saving_assignments_creates_them(self):
+        response = self.client.post(reverse("printer-slots", args=[self.printer.pk]), {
+            "spool_0": str(self.spool.pk),
+            "spool_1": "",
+            "spool_2": "",
+        })
+        self.assertRedirects(response, reverse("printer-list"))
+        assignment = PrinterSlotAssignment.objects.get(printer=self.printer, slot="Slot 1")
+        self.assertEqual(assignment.spool_id, self.spool.pk)
+
+    def test_clearing_an_assignment_sets_it_to_none(self):
+        PrinterSlotAssignment.objects.create(printer=self.printer, slot="Slot 1", spool=self.spool)
+        self.client.post(reverse("printer-slots", args=[self.printer.pk]), {
+            "spool_0": "", "spool_1": "", "spool_2": "",
+        })
+        assignment = PrinterSlotAssignment.objects.get(printer=self.printer, slot="Slot 1")
+        self.assertIsNone(assignment.spool_id)
+
+    def test_status_page_shows_assigned_spool_identity_not_generic_material(self):
+        PrinterSlotAssignment.objects.create(printer=self.printer, slot="Slot 1", spool=self.spool)
+        response = self.client.get(reverse("printer-list"))
+        html = response.content.decode()
+        self.assertIn("SUNLU Black", html)
+        self.assertIn("FT-SLOT01", html)
+
+    def test_unassigned_slot_still_shows_generic_material(self):
+        response = self.client.get(reverse("printer-list"))
+        html = response.content.decode()
+        self.assertIn("Slot 1: PLA", html)

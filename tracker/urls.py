@@ -34,6 +34,7 @@ urlpatterns = [
     path("printers/add/", views.PrinterCreateView.as_view(), name="printer-add"),
     path("printers/<int:pk>/edit/", views.PrinterUpdateView.as_view(), name="printer-edit"),
     path("printers/<int:pk>/delete/", views.PrinterDeleteView.as_view(), name="printer-delete"),
+    path("printers/<int:pk>/slots/", views.PrinterSlotsView.as_view(), name="printer-slots"),
     path("prints/log/", views.LogPrintView.as_view(), name="log-print"),
     path("prints/<int:pk>/assign/", views.SpoolAssignmentView.as_view(), name="spool-assignment"),
     path("queue/", views.QueueListView.as_view(), name="queue-list"),

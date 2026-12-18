@@ -1,0 +1,63 @@
+{% extends 'base.html' %}
+
+{% block title %}{{ printer.name }} — Assign Spools — Filament Tracker{% endblock %}
+
+{% block content %}
+<div class="max-w-2xl">
+    <div class="mb-6">
+        <a href="{% url 'printer-list' %}" class="text-sm text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300">← Printers</a>
+        <h1 class="mt-2 text-2xl font-bold text-gray-900 dark:text-gray-100">{{ printer.name }} — Assign Spools</h1>
+        <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+            Tell the app which physical spool is loaded into each slot — the printer itself only reports
+            color and material, not which spool from your inventory that is.
+        </p>
+    </div>
+
+    <div class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden dark:bg-gray-800 dark:border-gray-700">
+        <form method="post">
+            {% csrf_token %}
+            <div class="divide-y divide-gray-100 dark:divide-gray-700">
+                {% for slot in slots %}
+                <div class="p-4">
+                    <div class="flex items-center gap-3">
+                        {% if not slot.is_empty %}
+                        <div class="w-8 h-8 rounded-full flex-shrink-0 ring-2 ring-offset-2 ring-gray-200 dark:ring-gray-700 dark:ring-offset-gray-800"
+                             style="background-color: {{ slot.reported_color }}"></div>
+                        {% else %}
+                        <div class="w-8 h-8 rounded-full flex-shrink-0 border border-dashed border-gray-300 dark:border-gray-600"></div>
+                        {% endif %}
+                        <div class="min-w-0 flex-1">
+                            <label for="id_{{ slot.field_name }}" class="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                                {{ slot.label }}
+                                <span class="font-normal text-gray-400 dark:text-gray-500">
+                                    {% if slot.is_empty %}(printer reports nothing loaded){% else %}(printer reports {{ slot.reported_material }}){% endif %}
+                                </span>
+                            </label>
+                            <select id="id_{{ slot.field_name }}" name="{{ slot.field_name }}"
+                                    class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm dark:border-gray-600 bg-white text-gray-900 dark:bg-gray-900 dark:text-gray-100">
+                                <option value="">— Unassigned —</option>
+                                {% for spool in spools %}
+                                <option value="{{ spool.pk }}" {% if spool.pk == slot.assigned_spool_id %}selected{% endif %}>
+                                    {{ spool.brand }} — {{ spool.color_name }} ({{ spool.material }}){% if spool.sku %} [{{ spool.sku }}]{% endif %} · {{ spool.remaining_g|floatformat:0 }}g left
+                                </option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+            <div class="flex items-center justify-end gap-3 px-4 py-4 bg-gray-50 border-t border-gray-100 dark:bg-gray-900 dark:border-gray-700">
+                <a href="{% url 'printer-list' %}"
+                   class="rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 transition-colors dark:bg-gray-800 dark:text-gray-300 dark:border-gray-600 dark:hover:bg-gray-700">
+                    Cancel
+                </a>
+                <button type="submit"
+                        class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-indigo-700 transition-colors">
+                    Save
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}
