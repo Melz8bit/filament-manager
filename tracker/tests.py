@@ -10,8 +10,10 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from .auto_print import auto_create_print_log
 from .bambu_commands import _slot_label_to_ids, _to_bambu_color, _tray_info_idx_for_material
-from .bambu_status import extract_ams_trays, extract_status_fields
+from .bambu_ftp import stem_for_match
+from .bambu_status import extract_ams_trays, extract_status_fields, is_fresh_print_start
 from .models import PrintLog, PrintSpool, Printer, PrinterSlotAssignment, Spool
 from .parsers import estimate_remaining_by_layer, parse_gcode
 from .utils import rank_spools_by_material_and_color, generate_spool_label_png
@@ -989,3 +991,104 @@ class ParseGcodeTests(TestCase):
         slots = parse_gcode(BytesIO(gcode))
         self.assertEqual(len(slots), 2)
         self.assertEqual({s["grams"] for s in slots}, {10.5, 20.25})
+
+
+class IsFreshPrintStartTests(TestCase):
+    """Pure transition-detection logic used by printer_listener.py to decide when to
+    auto-create a PrintLog — must fire once on a genuine new print, not on resume-
+    from-pause, and not on a reconnect that happens to land mid-print."""
+
+    def test_fires_on_transition_from_idle_to_running(self):
+        self.assertTrue(is_fresh_print_start("IDLE", "RUNNING"))
+
+    def test_fires_on_transition_from_finish_to_running(self):
+        self.assertTrue(is_fresh_print_start("FINISH", "RUNNING"))
+
+    def test_does_not_fire_on_resume_from_pause(self):
+        self.assertFalse(is_fresh_print_start("PAUSE", "RUNNING"))
+
+    def test_does_not_fire_when_still_running(self):
+        self.assertFalse(is_fresh_print_start("RUNNING", "RUNNING"))
+
+    def test_does_not_fire_on_reconnect_with_no_prior_state(self):
+        # previous_state is None right after the listener (re)connects and hasn't
+        # seen a real prior state yet — must not be treated as "was idle".
+        self.assertFalse(is_fresh_print_start(None, "RUNNING"))
+
+    def test_does_not_fire_when_new_state_is_not_running(self):
+        self.assertFalse(is_fresh_print_start("IDLE", "FINISH"))
+
+
+class StemForMatchTests(TestCase):
+    """The live status's gcode_file name doesn't match the actual on-disk filename in
+    the printer's cache/ directory (extra _plate_N infix, different extension) — this
+    strips known suffixes so the real file can be found by prefix match instead."""
+
+    def test_strips_gcode_3mf_suffix(self):
+        self.assertEqual(stem_for_match("BagClip2_6mm(4).gcode.3mf"), "BagClip2_6mm(4)")
+
+    def test_strips_3mf_suffix(self):
+        self.assertEqual(stem_for_match("Widget.3mf"), "Widget")
+
+    def test_strips_gcode_suffix(self):
+        self.assertEqual(stem_for_match("Widget.gcode"), "Widget")
+
+    def test_handles_empty_input(self):
+        self.assertEqual(stem_for_match(""), "")
+        self.assertEqual(stem_for_match(None), "")
+
+
+class AutoCreatePrintLogTests(TestCase):
+    """auto_create_print_log() ties fetch_print_file (mocked here — real network I/O
+    against hardware is verified separately, see session log) + parse_gcode together,
+    plus the AMS-slot-to-spool safety net: a slot's mapped spool is only trusted when
+    its color is a close match to what the gcode reports, since the gcode's internal
+    slot index doesn't reliably correspond to the physical AMS tray actually used
+    (caught via a real single-color print auto-assigning the wrong spool, 2026-12-18)."""
+
+    def setUp(self):
+        self.printer = Printer.objects.create(
+            name="A1 Mini",
+            ip_address="192.168.1.201",
+            access_code="test-access-code-4",
+            serial_number="TEST-SERIAL-AUTOPRINT",
+        )
+        self.single_color_gcode = (
+            "; total filament weight [g] : 3.57\n"
+            "; filament_colour = #F7D959\n"
+            "; filament_type = PLA\n"
+        ).encode()
+
+    def test_returns_none_when_fetch_fails(self):
+        with mock.patch("tracker.auto_print.fetch_print_file", return_value=None):
+            result = auto_create_print_log(self.printer, "Widget.gcode.3mf", "Widget")
+        self.assertIsNone(result)
+        self.assertEqual(PrintLog.objects.count(), 0)
+
+    def test_creates_pending_print_log_with_parsed_slots(self):
+        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("Widget_plate_1.gcode", self.single_color_gcode)):
+            print_log = auto_create_print_log(self.printer, "Widget.gcode.3mf", "Widget")
+        self.assertIsNotNone(print_log)
+        self.assertEqual(print_log.status, "pending_assignment")
+        self.assertEqual(print_log.name, "Widget")
+        ps = print_log.spools_used.get()
+        self.assertEqual(ps.grams_used, 3.57)
+        self.assertEqual(ps.slicer_hex, "#F7D959")
+
+    def test_slot_mapped_spool_is_assigned_when_color_closely_matches(self):
+        yellow_spool = _make_spool(brand="Bambu Lab", color_name="Yellow", color_hex="#F7D34D")
+        PrinterSlotAssignment.objects.create(printer=self.printer, slot="Slot 1", spool=yellow_spool)
+        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("Widget_plate_1.gcode", self.single_color_gcode)):
+            print_log = auto_create_print_log(self.printer, "Widget.gcode.3mf", "Widget")
+        ps = print_log.spools_used.get()
+        self.assertEqual(ps.spool_id, yellow_spool.pk)
+
+    def test_slot_mapped_spool_is_rejected_when_color_does_not_match(self):
+        """Regression: Slot 1 mapped to a green spool, but the gcode reports yellow —
+        the real-world case that revealed the slot-index assumption doesn't hold."""
+        green_spool = _make_spool(brand="Bambu Lab", color_name="Green", color_hex="#00AE42")
+        PrinterSlotAssignment.objects.create(printer=self.printer, slot="Slot 1", spool=green_spool)
+        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("Widget_plate_1.gcode", self.single_color_gcode)):
+            print_log = auto_create_print_log(self.printer, "Widget.gcode.3mf", "Widget")
+        ps = print_log.spools_used.get()
+        self.assertIsNone(ps.spool_id)

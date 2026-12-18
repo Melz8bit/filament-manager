@@ -14,7 +14,8 @@ import time
 import paho.mqtt.client as mqtt
 from django.utils import timezone
 
-from .bambu_status import extract_status_fields
+from .auto_print import auto_create_print_log
+from .bambu_status import extract_status_fields, is_fresh_print_start
 from .models import Printer
 
 logger = logging.getLogger(__name__)
@@ -84,6 +85,8 @@ class PrinterConnection:
             logger.warning("Printer %s: unparseable MQTT payload", self.name)
             return
 
+        previous_state = self.merged.get("print", {}).get("gcode_state")
+
         for section, data in payload.items():
             if isinstance(data, dict):
                 self.merged.setdefault(section, {}).update(data)
@@ -94,6 +97,23 @@ class PrinterConnection:
         fields["is_connected"] = True
         fields["last_seen_at"] = timezone.now()
         Printer.objects.filter(pk=self.printer_id).update(**fields)
+
+        new_state = self.merged.get("print", {}).get("gcode_state")
+        if is_fresh_print_start(previous_state, new_state):
+            self._handle_fresh_print_start()
+
+    def _handle_fresh_print_start(self):
+        print_section = self.merged.get("print", {})
+        gcode_file = print_section.get("gcode_file")
+        subtask_name = print_section.get("subtask_name")
+        if not gcode_file:
+            logger.warning("Printer %s: print started but no gcode_file in state yet, skipping auto-log", self.name)
+            return
+        try:
+            printer = Printer.objects.get(pk=self.printer_id)
+            auto_create_print_log(printer, gcode_file, subtask_name)
+        except Exception:
+            logger.exception("Printer %s: failed to auto-create print log", self.name)
 
 
 def run_listener():

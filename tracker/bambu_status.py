@@ -72,3 +72,18 @@ def _strip_alpha(hex_color):
     if len(hex_color) == 8:
         hex_color = hex_color[:6]
     return f"#{hex_color}" if hex_color and not hex_color.startswith("#") else hex_color
+
+
+# States that mean "a job is actively underway" — resuming into RUNNING from PAUSE is
+# the same job continuing, not a new one starting.
+_ACTIVE_STATES = ("RUNNING", "PAUSE")
+
+
+def is_fresh_print_start(previous_state, new_state):
+    """True only when new_state is RUNNING and previous_state was a *confirmed* non
+    -active state observed during this connection (not PAUSE, and not None/unknown —
+    None means we haven't seen a real prior state yet, e.g. right after the listener
+    (re)connects while a print happens to already be running, which must NOT be
+    treated as a fresh start or it'd create a duplicate PrintLog for an already
+    -in-progress job)."""
+    return new_state == "RUNNING" and previous_state not in (None, *_ACTIVE_STATES)
