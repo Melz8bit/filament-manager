@@ -1,5 +1,6 @@
 import os
 import zipfile
+from datetime import timedelta
 from decimal import Decimal
 from io import BytesIO
 from unittest import mock
@@ -10,10 +11,11 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
-from .auto_print import auto_create_print_log
+from .auto_print import auto_create_print_log, auto_fail_print_log
 from .bambu_commands import _slot_label_to_ids, _to_bambu_color, _tray_info_idx_for_material
 from .bambu_ftp import stem_for_match
-from .bambu_status import extract_ams_trays, extract_status_fields, is_fresh_print_start
+from .bambu_status import extract_ams_trays, extract_status_fields, is_fresh_failure, is_fresh_print_start
+from .printer_listener import PrinterConnection
 from .models import PrintLog, PrintSpool, Printer, PrinterSlotAssignment, Spool
 from .parsers import estimate_remaining_by_layer, parse_gcode
 from .utils import rank_spools_by_material_and_color, generate_spool_label_png
@@ -529,6 +531,82 @@ class PrintCancelViewTests(TestCase):
         html = response.content.decode()
         self.assertIn(f'action="{reverse("print-cancel", args=[self.print_log.pk])}"', html)
         self.assertIn("Cancel / Fail", html)
+
+
+class PrintSpoolEditViewTests(TestCase):
+    """Lets a print's recorded spool be corrected after confirmation — e.g. the
+    printer-driven auto-create trusted the wrong AMS slot mapping. Must reconcile
+    inventory on both the old and new spool, not just overwrite the FK."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="tester13", password="pw")
+        self.client.force_login(self.user)
+        self.old_spool = _make_spool(brand="SUNLU", color_name="Black", remaining_g=100)
+        self.new_spool = _make_spool(brand="SUNLU", color_name="White", remaining_g=200)
+        self.print_log = PrintLog.objects.create(
+            name="Edit test", printed_at=timezone.now(), source="gcode", status="confirmed",
+        )
+        self.ps = PrintSpool.objects.create(
+            print_log=self.print_log, spool=self.old_spool, grams_used=50,
+            slicer_hex="#FFFFFF", slicer_material="PLA",
+        )
+
+    def test_switching_spool_reconciles_both_sides_of_inventory(self):
+        response = self.client.post(reverse("print-spool-edit", args=[self.ps.pk]), {"spool": self.new_spool.pk})
+        self.assertRedirects(response, reverse("print-history"))
+
+        self.ps.refresh_from_db()
+        self.assertEqual(self.ps.spool_id, self.new_spool.pk)
+
+        self.old_spool.refresh_from_db()
+        self.assertEqual(self.old_spool.remaining_g, 150)  # 50g credited back
+
+        self.new_spool.refresh_from_db()
+        self.assertEqual(self.new_spool.remaining_g, 150)  # 50g deducted
+
+    def test_clearing_the_spool_credits_the_old_one_and_leaves_it_unassigned(self):
+        response = self.client.post(reverse("print-spool-edit", args=[self.ps.pk]), {"spool": ""})
+        self.assertRedirects(response, reverse("print-history"))
+
+        self.ps.refresh_from_db()
+        self.assertIsNone(self.ps.spool_id)
+        self.old_spool.refresh_from_db()
+        self.assertEqual(self.old_spool.remaining_g, 150)
+
+    def test_rejects_a_new_spool_with_insufficient_remaining_filament(self):
+        self.new_spool.remaining_g = 10
+        self.new_spool.save()
+        response = self.client.post(reverse("print-spool-edit", args=[self.ps.pk]), {"spool": self.new_spool.pk})
+        self.assertRedirects(response, reverse("print-history"))
+
+        self.ps.refresh_from_db()
+        self.assertEqual(self.ps.spool_id, self.old_spool.pk)  # unchanged
+        self.old_spool.refresh_from_db()
+        self.assertEqual(self.old_spool.remaining_g, 100)  # untouched
+
+    def test_only_the_unreturned_portion_is_moved_when_a_print_already_failed_partially(self):
+        """After a partial Fail, only grams_used - grams_returned was actually ever
+        deducted — that's the amount that should move, not the full grams_used."""
+        self.ps.grams_returned = 20
+        self.ps.save()
+        self.client.post(reverse("print-spool-edit", args=[self.ps.pk]), {"spool": self.new_spool.pk})
+
+        self.old_spool.refresh_from_db()
+        self.assertEqual(self.old_spool.remaining_g, 130)  # only 30g credited back
+        self.new_spool.refresh_from_db()
+        self.assertEqual(self.new_spool.remaining_g, 170)  # only 30g deducted
+
+    def test_edit_spools_button_and_form_present_in_history(self):
+        response = self.client.get(reverse("print-history"))
+        html = response.content.decode()
+        self.assertIn("Edit Spools", html)
+        self.assertIn(f'action="{reverse("print-spool-edit", args=[self.ps.pk])}"', html)
+
+    def test_pending_assignment_prints_cannot_be_edited_this_way(self):
+        pending = PrintLog.objects.create(name="Pending", printed_at=timezone.now(), source="gcode", status="pending_assignment")
+        ps = PrintSpool.objects.create(print_log=pending, grams_used=10, slicer_hex="#000000", slicer_material="PLA")
+        response = self.client.post(reverse("print-spool-edit", args=[ps.pk]), {"spool": ""})
+        self.assertEqual(response.status_code, 404)
 
 
 class PrintDuplicateViewTests(TestCase):
@@ -1075,7 +1153,7 @@ class AutoCreatePrintLogTests(TestCase):
         self.assertEqual(ps.grams_used, 3.57)
         self.assertEqual(ps.slicer_hex, "#F7D959")
 
-    def test_slot_mapped_spool_is_assigned_when_color_closely_matches(self):
+    def test_slot_mapped_spool_is_assigned(self):
         yellow_spool = _make_spool(brand="Bambu Lab", color_name="Yellow", color_hex="#F7D34D")
         PrinterSlotAssignment.objects.create(printer=self.printer, slot="Slot 1", spool=yellow_spool)
         with mock.patch("tracker.auto_print.fetch_print_file", return_value=("Widget_plate_1.gcode", self.single_color_gcode)):
@@ -1083,15 +1161,16 @@ class AutoCreatePrintLogTests(TestCase):
         ps = print_log.spools_used.get()
         self.assertEqual(ps.spool_id, yellow_spool.pk)
 
-    def test_slot_mapped_spool_is_rejected_when_color_does_not_match(self):
-        """Regression: Slot 1 mapped to a green spool, but the gcode reports yellow —
-        the real-world case that revealed the slot-index assumption doesn't hold."""
+    def test_slot_mapped_spool_is_trusted_even_when_its_color_differs_from_the_gcode(self):
+        """The Printers tab reflects what's physically loaded right now, which can
+        differ from the gcode's embedded filament color (e.g. stale slicer metadata
+        from before the spool was swapped) — the slot mapping wins regardless."""
         green_spool = _make_spool(brand="Bambu Lab", color_name="Green", color_hex="#00AE42")
         PrinterSlotAssignment.objects.create(printer=self.printer, slot="Slot 1", spool=green_spool)
         with mock.patch("tracker.auto_print.fetch_print_file", return_value=("Widget_plate_1.gcode", self.single_color_gcode)):
             print_log = auto_create_print_log(self.printer, "Widget.gcode.3mf", "Widget")
         ps = print_log.spools_used.get()
-        self.assertIsNone(ps.spool_id)
+        self.assertEqual(ps.spool_id, green_spool.pk)
 
 
 class DashboardPendingAssignmentTests(TestCase):
@@ -1115,3 +1194,166 @@ class DashboardPendingAssignmentTests(TestCase):
     def test_no_banner_when_nothing_is_pending(self):
         response = self.client.get(reverse("dashboard"))
         self.assertNotIn("Needs Spool Assignment", response.content.decode())
+
+
+# 4 layers, 10mm extruded per layer — failing at layer 2 means only layer 1 (25%)
+# was printed, so 75% of the 40g should be treated as unused.
+_FOUR_LAYER_GCODE = (
+    "; total filament weight [g] : 40\n"
+    "; filament_colour = #FFFFFF\n"
+    "; filament_type = PLA\n"
+    "M83\n"
+    "; CHANGE_LAYER\nG1 X1 E10\n"
+    "; CHANGE_LAYER\nG1 X1 E10\n"
+    "; CHANGE_LAYER\nG1 X1 E10\n"
+    "; CHANGE_LAYER\nG1 X1 E10\n"
+).encode()
+
+
+class IsFreshFailureTests(TestCase):
+    def test_fires_on_running_to_failed(self):
+        self.assertTrue(is_fresh_failure("RUNNING", "FAILED"))
+
+    def test_fires_on_paused_to_failed(self):
+        self.assertTrue(is_fresh_failure("PAUSE", "FAILED"))
+
+    def test_does_not_fire_when_already_failed(self):
+        self.assertFalse(is_fresh_failure("FAILED", "FAILED"))
+
+    def test_does_not_fire_on_reconnect_into_failed_state(self):
+        self.assertFalse(is_fresh_failure(None, "FAILED"))
+
+    def test_does_not_fire_on_normal_finish(self):
+        self.assertFalse(is_fresh_failure("RUNNING", "FINISH"))
+
+
+class AutoFailPrintLogTests(TestCase):
+    """auto_fail_print_log() applies the printer's own last-reported layer without
+    manual entry. Must be correct whether the user confirmed the spool first (full
+    amount already deducted -> credit back unused) or not (nothing deducted yet ->
+    deduct only the used part), and stay reversible via the existing Undo Failed."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="tester14", password="pw")
+        self.client.force_login(self.user)
+        self.spool = _make_spool(color_name="White", color_hex="#FFFFFF", remaining_g=500)
+
+    def _make_print(self, status):
+        print_log = PrintLog.objects.create(
+            name="Auto-fail test", printed_at=timezone.now(), source="gcode", status=status,
+            source_file=SimpleUploadedFile("test_plate_1.gcode", _FOUR_LAYER_GCODE),
+        )
+        ps = PrintSpool.objects.create(
+            print_log=print_log, spool=self.spool, grams_used=40,
+            slicer_hex="#FFFFFF", slicer_material="PLA",
+        )
+        return print_log, ps
+
+    def test_pending_print_deducts_only_the_used_portion(self):
+        print_log, ps = self._make_print("pending_assignment")
+        self.assertTrue(auto_fail_print_log(print_log, failed_layer=2))
+
+        print_log.refresh_from_db()
+        self.assertEqual(print_log.status, "failed")
+        self.assertEqual(print_log.failed_at_layer, 2)
+        self.assertEqual(print_log.failed_total_layers, 4)
+        self.assertEqual(print_log.failed_at_percent, 50.0)
+        ps.refresh_from_db()
+        self.assertAlmostEqual(ps.grams_returned, 30)
+        self.spool.refresh_from_db()
+        self.assertAlmostEqual(self.spool.remaining_g, 490)  # only the 10g actually printed
+
+    def test_confirmed_print_credits_back_the_unused_portion(self):
+        self.spool.remaining_g = 460  # full 40g already deducted at confirm
+        self.spool.save()
+        print_log, ps = self._make_print("confirmed")
+        self.assertTrue(auto_fail_print_log(print_log, failed_layer=2))
+
+        self.spool.refresh_from_db()
+        self.assertAlmostEqual(self.spool.remaining_g, 490)  # same end state as the pending case
+
+    def test_undo_after_auto_failing_a_pending_print_leaves_full_amount_deducted(self):
+        print_log, _ = self._make_print("pending_assignment")
+        auto_fail_print_log(print_log, failed_layer=2)
+        self.client.post(reverse("print-unfail", args=[print_log.pk]))
+
+        print_log.refresh_from_db()
+        self.assertEqual(print_log.status, "confirmed")
+        self.spool.refresh_from_db()
+        self.assertAlmostEqual(self.spool.remaining_g, 460)  # consistent with a normal confirm
+
+    def test_unassigned_slot_touches_no_inventory(self):
+        print_log, ps = self._make_print("pending_assignment")
+        ps.spool = None
+        ps.save()
+        self.assertTrue(auto_fail_print_log(print_log, failed_layer=2))
+        self.spool.refresh_from_db()
+        self.assertEqual(self.spool.remaining_g, 500)
+
+    def test_already_failed_print_is_left_alone(self):
+        print_log, _ = self._make_print("failed")
+        self.assertFalse(auto_fail_print_log(print_log, failed_layer=2))
+        self.spool.refresh_from_db()
+        self.assertEqual(self.spool.remaining_g, 500)
+
+    def test_out_of_range_layer_is_not_applied(self):
+        print_log, _ = self._make_print("pending_assignment")
+        self.assertFalse(auto_fail_print_log(print_log, failed_layer=99))
+        print_log.refresh_from_db()
+        self.assertEqual(print_log.status, "pending_assignment")
+
+
+class ListenerAutoFailWiringTests(TestCase):
+    """The listener must pick the right print log for a failure: the newest still-open
+    one auto-created for *this* printer — not another printer's, not a closed one."""
+
+    def setUp(self):
+        self.printer = Printer.objects.create(
+            name="P1S", ip_address="192.168.1.203", access_code="test-access-code-5",
+            serial_number="TEST-SERIAL-AUTOFAIL",
+        )
+        self.other_printer = Printer.objects.create(
+            name="A1 Mini", ip_address="192.168.1.204", access_code="test-access-code-6",
+            serial_number="TEST-SERIAL-AUTOFAIL-2",
+        )
+        self.conn = PrinterConnection(
+            self.printer.pk, self.printer.name, self.printer.ip_address,
+            self.printer.access_code, self.printer.serial_number,
+        )
+
+    def _log(self, printer, status, minutes_ago):
+        return PrintLog.objects.create(
+            name="x", source="gcode", status=status, printer=printer,
+            printed_at=timezone.now() - timedelta(minutes=minutes_ago),
+        )
+
+    def test_marks_newest_open_log_for_this_printer(self):
+        self._log(self.printer, "pending_assignment", minutes_ago=120)
+        newest = self._log(self.printer, "pending_assignment", minutes_ago=5)
+        self._log(self.other_printer, "pending_assignment", minutes_ago=1)
+        with mock.patch("tracker.printer_listener.auto_fail_print_log") as mocked:
+            self.conn._handle_fresh_failure(17)
+        mocked.assert_called_once_with(newest, 17)
+
+    def test_skips_when_no_layer_reported(self):
+        self._log(self.printer, "pending_assignment", minutes_ago=5)
+        with mock.patch("tracker.printer_listener.auto_fail_print_log") as mocked:
+            self.conn._handle_fresh_failure(None)
+        mocked.assert_not_called()
+
+    def test_skips_when_no_open_log_exists(self):
+        self._log(self.printer, "failed", minutes_ago=5)
+        with mock.patch("tracker.printer_listener.auto_fail_print_log") as mocked:
+            self.conn._handle_fresh_failure(17)
+        mocked.assert_not_called()
+
+
+class AutoCreateSetsPrinterTests(TestCase):
+    def test_auto_created_log_is_linked_to_its_printer(self):
+        printer = Printer.objects.create(
+            name="A1 Mini", ip_address="192.168.1.205", access_code="test-access-code-7",
+            serial_number="TEST-SERIAL-LINK",
+        )
+        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("W_plate_1.gcode", _FOUR_LAYER_GCODE)):
+            print_log = auto_create_print_log(printer, "W.gcode.3mf", "W")
+        self.assertEqual(print_log.printer_id, printer.pk)

@@ -14,9 +14,9 @@ import time
 import paho.mqtt.client as mqtt
 from django.utils import timezone
 
-from .auto_print import auto_create_print_log
-from .bambu_status import extract_status_fields, is_fresh_print_start
-from .models import Printer
+from .auto_print import auto_create_print_log, auto_fail_print_log
+from .bambu_status import extract_status_fields, is_fresh_failure, is_fresh_print_start
+from .models import Printer, PrintLog
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +101,8 @@ class PrinterConnection:
         new_state = self.merged.get("print", {}).get("gcode_state")
         if is_fresh_print_start(previous_state, new_state):
             self._handle_fresh_print_start()
+        elif is_fresh_failure(previous_state, new_state):
+            self._handle_fresh_failure(fields.get("current_layer"))
 
     def _handle_fresh_print_start(self):
         print_section = self.merged.get("print", {})
@@ -114,6 +116,23 @@ class PrinterConnection:
             auto_create_print_log(printer, gcode_file, subtask_name)
         except Exception:
             logger.exception("Printer %s: failed to auto-create print log", self.name)
+
+    def _handle_fresh_failure(self, failed_layer):
+        if not failed_layer:
+            logger.warning("Printer %s: print failed but no layer number reported, skipping auto-fail", self.name)
+            return
+        try:
+            print_log = (
+                PrintLog.objects.filter(printer_id=self.printer_id, status__in=["pending_assignment", "confirmed"])
+                .order_by("-printed_at")
+                .first()
+            )
+            if print_log is None:
+                logger.warning("Printer %s: print failed but no open auto-created print log to mark", self.name)
+                return
+            auto_fail_print_log(print_log, failed_layer)
+        except Exception:
+            logger.exception("Printer %s: failed to auto-mark print as failed", self.name)
 
 
 def run_listener():

@@ -155,6 +155,11 @@
                                         Duplicate
                                     </button>
                                 </form>
+                                <button type="button"
+                                        onclick="document.getElementById('edit-spools-row-{{ print.pk }}').classList.toggle('hidden')"
+                                        class="inline-flex items-center rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs font-medium text-gray-600 hover:bg-gray-50 transition-colors dark:bg-gray-800 dark:text-gray-400 dark:border-gray-600 dark:hover:bg-gray-700">
+                                    Edit Spools
+                                </button>
                                 {% if print.status == "confirmed" %}
                                 <button type="button"
                                         onclick="document.getElementById('fail-row-{{ print.pk }}').classList.toggle('hidden')"
@@ -182,6 +187,11 @@
                     </td>
                 </tr>
                 {% endif %}
+                <tr id="edit-spools-row-{{ print.pk }}" class="hidden">
+                    <td colspan="6" class="px-5 py-3 bg-gray-50 border-t border-gray-200 dark:bg-gray-900 dark:border-gray-700">
+                        {% include "tracker/partials/edit_spools_form.html" %}
+                    </td>
+                </tr>
                 {% endfor %}
             </tbody>
         </table>
@@ -252,6 +262,11 @@
                     Duplicate
                 </button>
             </form>
+            <button type="button"
+                    onclick="document.getElementById('edit-spools-form-mobile-{{ print.pk }}').classList.toggle('hidden')"
+                    class="inline-flex items-center rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs font-medium text-gray-600 hover:bg-gray-50 transition-colors dark:bg-gray-800 dark:text-gray-400 dark:border-gray-600 dark:hover:bg-gray-700">
+                Edit Spools
+            </button>
             {% if print.status == "confirmed" %}
             <button type="button"
                     onclick="document.getElementById('fail-form-mobile-{{ print.pk }}').classList.toggle('hidden')"
@@ -272,6 +287,7 @@
         {% if print.status == "confirmed" %}
         {% include "tracker/partials/failed_print_form.html" with mobile=True %}
         {% endif %}
+        {% include "tracker/partials/edit_spools_form.html" with mobile=True %}
     </div>
     {% endfor %}
 </div>

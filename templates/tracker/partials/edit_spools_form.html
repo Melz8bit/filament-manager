@@ -1,0 +1,28 @@
+<div id="edit-spools-form-{% if mobile %}mobile-{% endif %}{{ print.pk }}"
+     class="{% if mobile %}hidden mt-2{% endif %} text-left">
+    <p class="text-xs text-gray-600 dark:text-gray-400 mb-2">
+        Wrong spool credited? Correct it per slot — inventory is adjusted automatically.
+    </p>
+    <div class="space-y-2">
+        {% for ps in print.spools_used.all %}
+        <form method="post" action="{% url 'print-spool-edit' ps.pk %}" class="flex items-center gap-2">
+            {% csrf_token %}
+            <span class="w-3 h-3 rounded-full inline-block flex-shrink-0 ring-1 ring-gray-200 dark:ring-gray-700"
+                  style="background-color: {{ ps.slicer_hex }}"></span>
+            <select name="spool"
+                    class="flex-1 min-w-0 rounded-md border-gray-300 shadow-sm text-xs focus:border-indigo-500 focus:ring-indigo-500 dark:border-gray-600 bg-white text-gray-900 dark:bg-gray-900 dark:text-gray-100">
+                <option value="">— Unassigned —</option>
+                {% for spool in spools %}
+                <option value="{{ spool.pk }}" {% if spool.pk == ps.spool_id %}selected{% endif %}>
+                    {{ spool.brand }} — {{ spool.color_name }} ({{ spool.material }}){% if spool.sku %} [{{ spool.sku }}]{% endif %} · {{ spool.remaining_g|floatformat:0 }}g left
+                </option>
+                {% endfor %}
+            </select>
+            <button type="submit"
+                    class="flex-shrink-0 rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-700 transition-colors">
+                Save
+            </button>
+        </form>
+        {% endfor %}
+    </div>
+</div>

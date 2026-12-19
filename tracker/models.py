@@ -88,6 +88,10 @@ class PrintLog(models.Model):
     )
     queue_notes = models.TextField(blank=True)
     notes = models.TextField(blank=True)
+    printer = models.ForeignKey(
+        "Printer", null=True, blank=True, on_delete=models.SET_NULL,
+        help_text="Set only for prints auto-created from a printer's live feed — lets a later failure be matched back to this entry.",
+    )
     failed_at_layer = models.PositiveIntegerField(null=True, blank=True)
     failed_total_layers = models.PositiveIntegerField(null=True, blank=True)
     failed_at_percent = models.FloatField(null=True, blank=True)

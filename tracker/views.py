@@ -1378,6 +1378,45 @@ class PrintUnfailView(LoginRequiredMixin, View):
         return redirect("print-history")
 
 
+class PrintSpoolEditView(LoginRequiredMixin, View):
+    """Corrects which physical spool was credited for one slot of an already-
+    confirmed/failed/cancelled print — e.g. a printer-driven auto-created print
+    trusted the AMS slot mapping, but a different spool was actually loaded at
+    print time. Reconciles inventory: the amount already deducted (grams_used
+    minus any grams_returned from a Fail/Cancel) is added back to the old spool
+    and deducted from the new one."""
+
+    def post(self, request, pk):
+        ps = get_object_or_404(
+            PrintSpool.objects.select_related("spool", "print_log"),
+            pk=pk, print_log__status__in=["confirmed", "failed", "cancelled"],
+        )
+        new_spool_id = request.POST.get("spool", "").strip()
+        new_spool = get_object_or_404(Spool, pk=new_spool_id) if new_spool_id else None
+        deducted = float(ps.grams_used) - float(ps.grams_returned)
+
+        if new_spool and new_spool_id != str(ps.spool_id) and deducted > float(new_spool.remaining_g):
+            messages.error(
+                request,
+                f"{new_spool} only has {new_spool.remaining_g:.0f}g left — this slot needs {deducted:.0f}g.",
+            )
+            return redirect("print-history")
+
+        with transaction.atomic():
+            old_spool = ps.spool
+            if old_spool and deducted:
+                old_spool.remaining_g = min(old_spool.full_weight_g, old_spool.remaining_g + deducted)
+                old_spool.save()
+            if new_spool and deducted:
+                new_spool.remaining_g = max(0.0, new_spool.remaining_g - deducted)
+                new_spool.save()
+            ps.spool = new_spool
+            ps.save()
+
+        messages.success(request, "Spool assignment updated.")
+        return redirect("print-history")
+
+
 class PrintDuplicateView(LoginRequiredMixin, View):
     """Re-print the same model: copies the source file and each slot's required
     color/material/grams into a new pending_assignment print, pre-selecting the

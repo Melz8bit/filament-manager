@@ -87,3 +87,10 @@ def is_fresh_print_start(previous_state, new_state):
     treated as a fresh start or it'd create a duplicate PrintLog for an already
     -in-progress job)."""
     return new_state == "RUNNING" and previous_state not in (None, *_ACTIVE_STATES)
+
+
+def is_fresh_failure(previous_state, new_state):
+    """True only on the RUNNING/PAUSE -> FAILED edge actually observed during this
+    connection. A reconnect that finds the printer already sitting in FAILED
+    (previous_state None) is skipped — that failure may already have been handled."""
+    return new_state == "FAILED" and previous_state in _ACTIVE_STATES

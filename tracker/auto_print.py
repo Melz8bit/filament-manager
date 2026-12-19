@@ -1,43 +1,23 @@
-"""Auto-creates a pending_assignment PrintLog the moment a printer's status feed
-shows a fresh print has started — called from printer_listener.py once
-bambu_status.is_fresh_print_start() detects the transition. Best-effort throughout:
-any failure here is logged and skipped, never raised into the caller, since this
-runs inside the persistent MQTT connection's own message-handling path and must
-never take the whole listener down.
+"""Printer-driven print logging, called from printer_listener.py when the status feed
+shows a state transition: auto_create_print_log() on a fresh print start, and
+auto_fail_print_log() when that print later fails. Best-effort throughout: any
+failure here is logged and skipped, never raised into the caller, since this runs
+inside the persistent MQTT connection's own message-handling path and must never
+take the whole listener down.
 """
 import logging
 from io import BytesIO
 
 from django.core.files.base import ContentFile
+from django.db import transaction
 from django.utils import timezone
 
 from .bambu_ftp import fetch_print_file
-from .constants import AMS_SLOT_COLOR_MATCH_THRESHOLD, PRINT_NAME_MAX_LENGTH
+from .constants import PRINT_NAME_MAX_LENGTH
 from .models import PrintLog, PrintSpool
-from .parsers import parse_gcode
-from .utils import hex_distance
+from .parsers import estimate_remaining_by_layer, parse_gcode
 
 logger = logging.getLogger(__name__)
-
-
-def _slot_assigned_spool(slot, assignments):
-    """The gcode's slot index reflects whatever filament was selected in the slicer at
-    slice time, not necessarily the physical AMS tray the printer actually feeds from —
-    Bambu's AMS auto-mapping can reassign trays at print time, especially for single-color
-    jobs. So only trust the slot->spool mapping when that spool's own color is a reasonably
-    close match to what the gcode reports; otherwise leave it unassigned and let the
-    existing material/color ranking on the Spool Assignment screen suggest a default, same
-    as it does for any manually-uploaded print."""
-    spool = assignments.get(slot.get("ams_slot"))
-    if spool is None or not spool.color_hex:
-        return None
-    if hex_distance(slot["hex"], spool.color_hex) > AMS_SLOT_COLOR_MATCH_THRESHOLD:
-        logger.info(
-            "Slot %s mapped to %s but its color doesn't match the gcode's reported %s closely enough — leaving unassigned",
-            slot.get("ams_slot"), spool, slot["hex"],
-        )
-        return None
-    return spool
 
 
 def auto_create_print_log(printer, gcode_file, subtask_name):
@@ -53,6 +33,10 @@ def auto_create_print_log(printer, gcode_file, subtask_name):
         logger.warning("Printer %s: fetched %s but found no filament data in it", printer.name, filename)
         return None
 
+    # Trust the AMS slot -> spool mapping from the Printers tab as ground truth for
+    # what's physically loaded, rather than the gcode's own embedded filament color
+    # (which reflects what was selected at slice time and can be stale if the loaded
+    # spool was swapped afterward without re-slicing).
     assignments = {a.slot: a.spool for a in printer.slot_assignments.select_related("spool")}
 
     print_log = PrintLog.objects.create(
@@ -61,6 +45,7 @@ def auto_create_print_log(printer, gcode_file, subtask_name):
         source="gcode",
         source_file=ContentFile(data, name=filename),
         status="pending_assignment",
+        printer=printer,
     )
     for slot in slots:
         PrintSpool.objects.create(
@@ -68,8 +53,68 @@ def auto_create_print_log(printer, gcode_file, subtask_name):
             grams_used=slot["grams"],
             slicer_hex=slot["hex"],
             slicer_material=slot["material"],
-            spool=_slot_assigned_spool(slot, assignments),
+            spool=assignments.get(slot.get("ams_slot")),
         )
 
     logger.info("Printer %s: auto-created print log #%s (%r), %d slot(s)", printer.name, print_log.pk, print_log.name, len(slots))
     return print_log
+
+
+def auto_fail_print_log(print_log, failed_layer):
+    """Marks a print failed at the layer the printer itself last reported, crediting
+    inventory the same way the manual Fail form does. Works whether or not the user
+    already confirmed the spool assignment:
+
+    - confirmed: the full grams_used was already deducted, so credit back the unused
+      portion (identical to PrintFailedView).
+    - pending_assignment: nothing was ever deducted, so deduct only the used portion
+      now, using whichever spool is already assigned (unassigned slots are skipped,
+      same as confirming with a blank slot).
+
+    Either way grams_returned ends up as "the part not consumed", so the existing
+    Undo Failed flow reverses both cases correctly. Returns True if applied."""
+    if print_log.status not in ("pending_assignment", "confirmed"):
+        return False
+    if not print_log.source_file or print_log.source not in ("threemf", "gcode"):
+        return False
+
+    print_log.source_file.open("rb")
+    try:
+        remaining_by_key, total_layers = estimate_remaining_by_layer(
+            print_log.source_file, print_log.source, failed_layer
+        )
+    finally:
+        print_log.source_file.close()
+    if not total_layers or remaining_by_key is None:
+        logger.warning(
+            "Print log #%s: can't auto-fail at layer %s (file has %s layers of per-layer data)",
+            print_log.pk, failed_layer, total_layers,
+        )
+        return False
+
+    was_confirmed = print_log.status == "confirmed"
+    with transaction.atomic():
+        for ps in print_log.spools_used.select_related("spool"):
+            fraction = remaining_by_key.get((ps.slicer_hex, ps.slicer_material))
+            if fraction is None:
+                fraction = 1 - (failed_layer / total_layers)
+            grams_used = float(ps.grams_used)
+            remaining_grams = max(0.0, min(grams_used, grams_used * fraction))
+
+            if ps.spool:
+                if was_confirmed:
+                    ps.spool.remaining_g = min(ps.spool.full_weight_g, ps.spool.remaining_g + remaining_grams)
+                else:
+                    ps.spool.remaining_g = max(0.0, ps.spool.remaining_g - (grams_used - remaining_grams))
+                ps.spool.save()
+            ps.grams_returned = remaining_grams
+            ps.save()
+
+        print_log.status = "failed"
+        print_log.failed_at_layer = failed_layer
+        print_log.failed_total_layers = total_layers
+        print_log.failed_at_percent = round((failed_layer / total_layers) * 100, 1)
+        print_log.save()
+
+    logger.info("Print log #%s (%r): auto-marked failed at layer %s/%s", print_log.pk, print_log.name, failed_layer, total_layers)
+    return True
