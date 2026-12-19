@@ -1,5 +1,6 @@
 """Printer-driven print logging, called from printer_listener.py when the status feed
-shows a state transition: auto_create_print_log() on a fresh print start, and
+shows a state transition: auto_create_print_log() on a fresh print start,
+reconcile_active_tray() once the printer reports which tray is actually feeding, and
 auto_fail_print_log() when that print later fails. Best-effort throughout: any
 failure here is logged and skipped, never raised into the caller, since this runs
 inside the persistent MQTT connection's own message-handling path and must never
@@ -37,25 +38,7 @@ def auto_create_print_log(printer, gcode_file, subtask_name):
     # what's physically loaded, rather than the gcode's own embedded filament color
     # (which reflects what was selected at slice time and can be stale if the loaded
     # spool was swapped afterward without re-slicing).
-    assignments = {a.slot: a.spool for a in printer.slot_assignments.select_related("spool")}
-    planned = [(slot, assignments.get(slot.get("ams_slot"))) for slot in slots]
-
-    # Confirm (and deduct inventory) immediately when every slot has a mapped spool
-    # with enough filament left; corrections happen afterward via Edit Spools in
-    # Print History. Anything else — an unmapped slot, or a mapped spool that's too
-    # low (e.g. the AMS will roll over to a backup) — is left pending_assignment so
-    # it surfaces in the dashboard's Needs Spool Assignment banner instead.
-    needed_by_spool = {}
-    for slot, spool in planned:
-        if spool:
-            needed_by_spool[spool.pk] = needed_by_spool.get(spool.pk, 0.0) + float(slot["grams"])
-    spools_by_pk = {spool.pk: spool for _, spool in planned if spool}
-    shortfalls = [
-        spools_by_pk[pk] for pk, needed in needed_by_spool.items()
-        if needed > float(spools_by_pk[pk].remaining_g)
-    ]
-    unmapped = [slot.get("ams_slot") for slot, spool in planned if not spool]
-    auto_confirm = not unmapped and not shortfalls
+    assignments = _slot_assignments(printer)
 
     with transaction.atomic():
         print_log = PrintLog.objects.create(
@@ -63,31 +46,96 @@ def auto_create_print_log(printer, gcode_file, subtask_name):
             printed_at=timezone.now(),
             source="gcode",
             source_file=ContentFile(data, name=filename),
-            status="confirmed" if auto_confirm else "pending_assignment",
+            status="pending_assignment",
             printer=printer,
         )
-        for slot, spool in planned:
-            PrintSpool.objects.create(
+        planned = []
+        for slot in slots:
+            ps = PrintSpool.objects.create(
                 print_log=print_log,
                 grams_used=slot["grams"],
                 slicer_hex=slot["hex"],
                 slicer_material=slot["material"],
-                spool=spool,
             )
-        if auto_confirm:
-            for pk, needed in needed_by_spool.items():
-                spool = spools_by_pk[pk]
-                spool.remaining_g = spool.remaining_g - needed
-                spool.save()
+            planned.append((ps, assignments.get(slot.get("ams_slot"))))
+        _settle(print_log, planned)
 
-    if auto_confirm:
-        logger.info("Printer %s: auto-confirmed print log #%s (%r), %d slot(s)", printer.name, print_log.pk, print_log.name, len(slots))
-    else:
-        logger.info(
-            "Printer %s: print log #%s (%r) left pending assignment (unmapped slots: %s; low spools: %s)",
-            printer.name, print_log.pk, print_log.name, unmapped, [str(s) for s in shortfalls],
-        )
+    logger.info(
+        "Printer %s: auto-created print log #%s (%r), %d slot(s), %s",
+        printer.name, print_log.pk, print_log.name, len(slots), print_log.status,
+    )
     return print_log
+
+
+def reconcile_active_tray(print_log_id, tray_label):
+    """Called once per print, as soon as the printer reports which physical tray is
+    actually feeding (see printer_listener.py). For a single-filament print, re-points
+    the print at the spool the Printers tab maps to *that* tray — which is how prints
+    from the external spool holder get tracked (the sliced file only ever names an AMS
+    filament slot, never External), and also corrects the AMS remapping a tray at
+    print time. Multi-filament prints are left as-is: one active tray can't say which
+    of several filaments it is. Returns True if the print's spool changed."""
+    print_log = (
+        PrintLog.objects.select_related("printer")
+        .filter(pk=print_log_id, status__in=["pending_assignment", "confirmed"])
+        .first()
+    )
+    if print_log is None or print_log.printer is None:
+        return False
+    spools_used = list(print_log.spools_used.select_related("spool"))
+    if len(spools_used) != 1:
+        return False
+    ps = spools_used[0]
+    target = _slot_assignments(print_log.printer).get(tray_label)
+    if target is not None and target.pk == ps.spool_id:
+        return False
+
+    with transaction.atomic():
+        if print_log.status == "confirmed" and ps.spool:
+            ps.spool.remaining_g = min(ps.spool.full_weight_g, ps.spool.remaining_g + float(ps.grams_used))
+            ps.spool.save()
+            print_log.status = "pending_assignment"
+        _settle(print_log, [(ps, target)])
+
+    logger.info(
+        "Print log #%s (%r): active tray is %s -> spool %s, %s",
+        print_log.pk, print_log.name, tray_label, target, print_log.status,
+    )
+    return True
+
+
+def _slot_assignments(printer):
+    return {a.slot: a.spool for a in printer.slot_assignments.select_related("spool")}
+
+
+def _settle(print_log, planned):
+    """planned: [(PrintSpool, Spool-or-None)] for a print with nothing currently
+    deducted. Assigns each spool, then confirms (deducting inventory) when every slot
+    has a spool with enough filament left; corrections happen afterward via Edit Spools
+    in Print History. Otherwise — an unmapped slot, or a spool that's too low (e.g.
+    the AMS will roll over to a backup) — the print stays pending_assignment so it
+    surfaces in the dashboard's Needs Spool Assignment banner instead."""
+    needed_by_spool = {}
+    spools_by_pk = {}
+    for ps, spool in planned:
+        ps.spool = spool
+        ps.save()
+        if spool:
+            spools_by_pk[spool.pk] = spool
+            needed_by_spool[spool.pk] = needed_by_spool.get(spool.pk, 0.0) + float(ps.grams_used)
+
+    ready = all(spool for _, spool in planned) and all(
+        needed <= float(spools_by_pk[pk].remaining_g) for pk, needed in needed_by_spool.items()
+    )
+    if ready:
+        for pk, needed in needed_by_spool.items():
+            spool = spools_by_pk[pk]
+            spool.remaining_g = spool.remaining_g - needed
+            spool.save()
+        print_log.status = "confirmed"
+    else:
+        print_log.status = "pending_assignment"
+    print_log.save()
 
 
 def auto_fail_print_log(print_log, failed_layer):

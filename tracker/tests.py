@@ -1,3 +1,4 @@
+import json
 import os
 import zipfile
 from datetime import timedelta
@@ -11,10 +12,12 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
-from .auto_print import auto_create_print_log, auto_fail_print_log
+from .auto_print import auto_create_print_log, auto_fail_print_log, reconcile_active_tray
 from .bambu_commands import _slot_label_to_ids, _to_bambu_color, _tray_info_idx_for_material
 from .bambu_ftp import stem_for_match
-from .bambu_status import extract_ams_trays, extract_status_fields, is_fresh_failure, is_fresh_print_start
+from .bambu_status import (
+    active_tray_label, extract_ams_trays, extract_status_fields, is_fresh_failure, is_fresh_print_start,
+)
 from .printer_listener import PrinterConnection
 from .models import PrintLog, PrintSpool, Printer, PrinterSlotAssignment, Spool
 from .parsers import estimate_remaining_by_layer, parse_gcode
@@ -1392,6 +1395,127 @@ class ListenerAutoFailWiringTests(TestCase):
         with mock.patch("tracker.printer_listener.auto_fail_print_log") as mocked:
             self.conn._handle_fresh_failure(17)
         mocked.assert_not_called()
+
+
+def _ams_state(tray_now, units=1):
+    return {"print": {"ams": {"tray_now": tray_now, "ams": [{"id": str(i), "tray": []} for i in range(units)]}}}
+
+
+class ActiveTrayLabelTests(TestCase):
+    """tray_now is a global index (unit * 4 + tray); 254 = external holder, 255 = none
+    — field names/values confirmed against a real P1S payload, 2026-12-19."""
+
+    def test_external_holder(self):
+        self.assertEqual(active_tray_label(_ams_state("254")), "External")
+
+    def test_single_ams_unit_is_one_indexed(self):
+        self.assertEqual(active_tray_label(_ams_state("2")), "Slot 3")
+
+    def test_second_ams_unit_label_matches_printers_tab(self):
+        self.assertEqual(active_tray_label(_ams_state("5", units=2)), "AMS 2 · Slot 2")
+
+    def test_nothing_loaded_or_missing(self):
+        self.assertIsNone(active_tray_label(_ams_state("255")))
+        self.assertIsNone(active_tray_label({}))
+        self.assertIsNone(active_tray_label(_ams_state("garbage")))
+
+
+class ReconcileActiveTrayTests(TestCase):
+    """The sliced file only ever names an AMS filament slot — a print from the
+    external holder still says "Slot 1" — so the tray the printer reports as actually
+    feeding decides which Printers-tab spool a single-filament print used."""
+
+    def setUp(self):
+        self.printer = Printer.objects.create(
+            name="P1S", ip_address="192.168.1.206", access_code="test-access-code-8",
+            serial_number="TEST-SERIAL-TRAY",
+        )
+        self.slot1_spool = _make_spool(color_name="Black", color_hex="#000000", remaining_g=500)
+        self.external_spool = _make_spool(color_name="White", color_hex="#FFFFFF", remaining_g=800)
+        PrinterSlotAssignment.objects.create(printer=self.printer, slot="Slot 1", spool=self.slot1_spool)
+        self.gcode = b"; total filament weight [g] : 10.00\n; filament_colour = #000000\n; filament_type = PLA\n"
+
+    def _create(self):
+        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("W_plate_1.gcode", self.gcode)):
+            return auto_create_print_log(self.printer, "W.gcode.3mf", "W")
+
+    def _remaining(self, spool):
+        spool.refresh_from_db()
+        return spool.remaining_g
+
+    def test_external_print_moves_deduction_to_the_external_spool(self):
+        PrinterSlotAssignment.objects.create(printer=self.printer, slot="External", spool=self.external_spool)
+        print_log = self._create()
+        self.assertEqual(self._remaining(self.slot1_spool), 490)
+
+        self.assertTrue(reconcile_active_tray(print_log.pk, "External"))
+        print_log.refresh_from_db()
+        self.assertEqual(print_log.status, "confirmed")
+        self.assertEqual(print_log.spools_used.get().spool_id, self.external_spool.pk)
+        self.assertEqual(self._remaining(self.slot1_spool), 500)
+        self.assertEqual(self._remaining(self.external_spool), 790)
+
+    def test_unmapped_external_credits_back_and_goes_pending(self):
+        print_log = self._create()
+        reconcile_active_tray(print_log.pk, "External")
+        print_log.refresh_from_db()
+        self.assertEqual(print_log.status, "pending_assignment")
+        self.assertIsNone(print_log.spools_used.get().spool_id)
+        self.assertEqual(self._remaining(self.slot1_spool), 500)
+
+    def test_pending_print_becomes_confirmed_once_the_tray_is_mapped(self):
+        PrinterSlotAssignment.objects.filter(slot="Slot 1").delete()
+        print_log = self._create()
+        self.assertEqual(print_log.status, "pending_assignment")
+        PrinterSlotAssignment.objects.create(printer=self.printer, slot="External", spool=self.external_spool)
+
+        reconcile_active_tray(print_log.pk, "External")
+        print_log.refresh_from_db()
+        self.assertEqual(print_log.status, "confirmed")
+        self.assertEqual(self._remaining(self.external_spool), 790)
+
+    def test_same_tray_as_the_file_is_a_no_op(self):
+        print_log = self._create()
+        self.assertFalse(reconcile_active_tray(print_log.pk, "Slot 1"))
+        self.assertEqual(self._remaining(self.slot1_spool), 490)
+
+    def test_multi_filament_print_is_left_alone(self):
+        PrinterSlotAssignment.objects.create(printer=self.printer, slot="External", spool=self.external_spool)
+        print_log = self._create()
+        PrintSpool.objects.create(print_log=print_log, grams_used=5, slicer_hex="#FF0000", slicer_material="PLA")
+        self.assertFalse(reconcile_active_tray(print_log.pk, "External"))
+        self.assertEqual(print_log.spools_used.filter(spool=self.slot1_spool).count(), 1)
+
+    def test_failed_or_cancelled_print_is_left_alone(self):
+        print_log = self._create()
+        PrintLog.objects.filter(pk=print_log.pk).update(status="failed")
+        self.assertFalse(reconcile_active_tray(print_log.pk, "External"))
+
+
+class ListenerActiveTrayWiringTests(TestCase):
+    """The tray is read once, at the first message actually reporting layer >= 1."""
+
+    def setUp(self):
+        self.conn = PrinterConnection(1, "P1S", "192.168.1.207", "test-access-code-9", "TEST-SERIAL-WIRING")
+        self.conn.merged = _ams_state("254")
+        self.conn.merged["print"].update({"gcode_state": "RUNNING", "layer_num": 68})  # stale, from the last job
+        self.conn._unsettled_log_id = 42
+
+    def _send(self, print_fields):
+        msg = mock.Mock(payload=json.dumps({"print": print_fields}).encode())
+        with mock.patch("tracker.printer_listener.reconcile_active_tray") as mocked:
+            self.conn._on_message(None, None, msg)
+        return mocked
+
+    def test_waits_for_a_reported_layer_then_settles_once(self):
+        self.assertFalse(self._send({"mc_percent": 0}).called)  # stale merged layer ignored
+        self.assertFalse(self._send({"layer_num": 0}).called)
+        self._send({"layer_num": 1}).assert_called_once_with(42, "External")
+        self.assertFalse(self._send({"layer_num": 2}).called)
+
+    def test_finishing_before_layer_one_clears_it(self):
+        self._send({"gcode_state": "FINISH"})
+        self.assertIsNone(self.conn._unsettled_log_id)
 
 
 class AutoCreateSetsPrinterTests(TestCase):

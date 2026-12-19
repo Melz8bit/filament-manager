@@ -14,8 +14,8 @@ import time
 import paho.mqtt.client as mqtt
 from django.utils import timezone
 
-from .auto_print import auto_create_print_log, auto_fail_print_log
-from .bambu_status import extract_status_fields, is_fresh_failure, is_fresh_print_start
+from .auto_print import auto_create_print_log, auto_fail_print_log, reconcile_active_tray
+from .bambu_status import active_tray_label, extract_status_fields, is_fresh_failure, is_fresh_print_start
 from .models import Printer, PrintLog
 
 logger = logging.getLogger(__name__)
@@ -32,6 +32,10 @@ class PrinterConnection:
         self.serial_number = serial_number
         self.merged = {}
         self._last_pushall = 0.0
+        # The print log auto-created for the job currently running, until its active
+        # tray has been settled (see _maybe_settle_active_tray). Not persisted: a
+        # listener restart mid-print just skips the tray check for that one job.
+        self._unsettled_log_id = None
 
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"filament-tracker-{serial_number}")
         self.client.username_pw_set("bblp", access_code)
@@ -102,7 +106,33 @@ class PrinterConnection:
         if is_fresh_print_start(previous_state, new_state):
             self._handle_fresh_print_start()
         elif is_fresh_failure(previous_state, new_state):
+            self._unsettled_log_id = None
             self._handle_fresh_failure(fields.get("current_layer"))
+
+        if new_state == "RUNNING":
+            # This message's own layer_num, not the merged one — merged state still
+            # holds the previous job's last layer until the printer reports a new one.
+            print_part = payload.get("print")
+            self._maybe_settle_active_tray(print_part.get("layer_num") if isinstance(print_part, dict) else None)
+        elif new_state not in ("PAUSE", None):
+            self._unsettled_log_id = None
+
+    def _maybe_settle_active_tray(self, current_layer):
+        """Once the print reaches layer 1 — filament is definitely loaded from the tray
+        it'll actually use, not whatever was left in the hotend from a previous job —
+        point the print at the Printers-tab spool for that tray. Only the first
+        observation counts, so an AMS auto-refill rolling over to a backup spool later
+        doesn't move the whole print."""
+        if self._unsettled_log_id is None or not current_layer:
+            return
+        tray_label = active_tray_label(self.merged)
+        if tray_label is None:
+            return
+        log_id, self._unsettled_log_id = self._unsettled_log_id, None
+        try:
+            reconcile_active_tray(log_id, tray_label)
+        except Exception:
+            logger.exception("Printer %s: failed to reconcile active tray for print log #%s", self.name, log_id)
 
     def _handle_fresh_print_start(self):
         print_section = self.merged.get("print", {})
@@ -113,7 +143,8 @@ class PrinterConnection:
             return
         try:
             printer = Printer.objects.get(pk=self.printer_id)
-            auto_create_print_log(printer, gcode_file, subtask_name)
+            print_log = auto_create_print_log(printer, gcode_file, subtask_name)
+            self._unsettled_log_id = print_log.pk if print_log else None
         except Exception:
             logger.exception("Printer %s: failed to auto-create print log", self.name)
 

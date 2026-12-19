@@ -74,6 +74,32 @@ def _strip_alpha(hex_color):
     return f"#{hex_color}" if hex_color and not hex_color.startswith("#") else hex_color
 
 
+EXTERNAL_TRAY_ID = 254
+NO_TRAY_ID = 255
+
+
+def active_tray_label(merged):
+    """The Printers-tab slot label ("Slot N", "AMS N · Slot N" or "External") for the
+    tray the printer reports as currently feeding the hotend (ams.tray_now), or None
+    when nothing is loaded / it isn't reported. tray_now is a global index —
+    ams_unit * 4 + tray — with 254 meaning the external spool holder and 255 none
+    (confirmed against a real P1S payload). Labels match extract_ams_trays()."""
+    p = merged.get("print", {})
+    ams = p.get("ams", {})
+    try:
+        tray_now = int(ams.get("tray_now"))
+    except (TypeError, ValueError):
+        return None
+    if tray_now == EXTERNAL_TRAY_ID:
+        return "External"
+    if tray_now < 0 or tray_now >= NO_TRAY_ID:
+        return None
+    unit, tray = divmod(tray_now, 4)
+    if len(ams.get("ams", [])) > 1:
+        return f"AMS {unit + 1} · Slot {tray + 1}"
+    return f"Slot {tray + 1}"
+
+
 # States that mean "a job is actively underway" — resuming into RUNNING from PAUSE is
 # the same job continuing, not a new one starting.
 _ACTIVE_STATES = ("RUNNING", "PAUSE")
