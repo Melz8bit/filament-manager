@@ -1092,3 +1092,26 @@ class AutoCreatePrintLogTests(TestCase):
             print_log = auto_create_print_log(self.printer, "Widget.gcode.3mf", "Widget")
         ps = print_log.spools_used.get()
         self.assertIsNone(ps.spool_id)
+
+
+class DashboardPendingAssignmentTests(TestCase):
+    """Auto-created prints (Stage 2) land in pending_assignment with no redirect to
+    notify the user, unlike a manual upload which redirects straight to the Spool
+    Assignment screen — the dashboard must surface them or they're invisible."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="tester12", password="pw")
+        self.client.force_login(self.user)
+
+    def test_pending_assignment_print_is_listed_with_a_direct_link(self):
+        print_log = PrintLog.objects.create(
+            name="Table_Hanger_-_Set_of_2", printed_at=timezone.now(), status="pending_assignment",
+        )
+        response = self.client.get(reverse("dashboard"))
+        html = response.content.decode()
+        self.assertIn("Table_Hanger_-_Set_of_2", html)
+        self.assertIn(reverse("spool-assignment", args=[print_log.pk]), html)
+
+    def test_no_banner_when_nothing_is_pending(self):
+        response = self.client.get(reverse("dashboard"))
+        self.assertNotIn("Needs Spool Assignment", response.content.decode())

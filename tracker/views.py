@@ -507,6 +507,9 @@ def dashboard(request):
         .prefetch_related("spools_used__spool")
         .order_by("-printed_at")[:5]
     )
+    pending_assignment_prints = (
+        PrintLog.objects.filter(status="pending_assignment").order_by("-printed_at")
+    )
 
     color_rows = (
         PrintSpool.objects.filter(print_log__status="confirmed", spool__isnull=False)
@@ -527,6 +530,7 @@ def dashboard(request):
         "total_grams": total_grams,
         "queued_count": PrintLog.objects.filter(status="queued").count(),
         "recent_prints": recent_prints,
+        "pending_assignment_prints": pending_assignment_prints,
         "usage_chart_weekly": _usage_chart(period="week", periods=12),
         "usage_chart_daily": _usage_chart(period="day", periods=30),
         "color_breakdown": color_breakdown,
