@@ -1119,10 +1119,9 @@ class StemForMatchTests(TestCase):
 class AutoCreatePrintLogTests(TestCase):
     """auto_create_print_log() ties fetch_print_file (mocked here — real network I/O
     against hardware is verified separately, see session log) + parse_gcode together,
-    plus the AMS-slot-to-spool safety net: a slot's mapped spool is only trusted when
-    its color is a close match to what the gcode reports, since the gcode's internal
-    slot index doesn't reliably correspond to the physical AMS tray actually used
-    (caught via a real single-color print auto-assigning the wrong spool, 2026-12-18)."""
+    plus the Printers-tab slot mapping (trusted as what's physically loaded) and the
+    auto-confirm decision: confirmed immediately only when every slot is mapped to a
+    spool with enough filament, otherwise left pending for the dashboard banner."""
 
     def setUp(self):
         self.printer = Printer.objects.create(
@@ -1171,6 +1170,53 @@ class AutoCreatePrintLogTests(TestCase):
             print_log = auto_create_print_log(self.printer, "Widget.gcode.3mf", "Widget")
         ps = print_log.spools_used.get()
         self.assertEqual(ps.spool_id, green_spool.pk)
+
+    def test_fully_mapped_print_is_auto_confirmed_and_deducts_inventory(self):
+        spool = _make_spool(color_name="Yellow", color_hex="#F7D34D", remaining_g=500)
+        PrinterSlotAssignment.objects.create(printer=self.printer, slot="Slot 1", spool=spool)
+        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("Widget_plate_1.gcode", self.single_color_gcode)):
+            print_log = auto_create_print_log(self.printer, "Widget.gcode.3mf", "Widget")
+        self.assertEqual(print_log.status, "confirmed")
+        spool.refresh_from_db()
+        self.assertAlmostEqual(spool.remaining_g, 500 - 3.57, places=2)
+
+    def test_unmapped_slot_stays_pending_and_deducts_nothing(self):
+        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("Widget_plate_1.gcode", self.single_color_gcode)):
+            print_log = auto_create_print_log(self.printer, "Widget.gcode.3mf", "Widget")
+        self.assertEqual(print_log.status, "pending_assignment")
+
+    def test_mapped_spool_without_enough_filament_stays_pending_and_deducts_nothing(self):
+        spool = _make_spool(color_name="Yellow", color_hex="#F7D34D", remaining_g=2)
+        PrinterSlotAssignment.objects.create(printer=self.printer, slot="Slot 1", spool=spool)
+        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("Widget_plate_1.gcode", self.single_color_gcode)):
+            print_log = auto_create_print_log(self.printer, "Widget.gcode.3mf", "Widget")
+        self.assertEqual(print_log.status, "pending_assignment")
+        self.assertEqual(print_log.spools_used.get().spool_id, spool.pk)  # still pre-filled
+        spool.refresh_from_db()
+        self.assertEqual(spool.remaining_g, 2)
+
+
+class DashboardRecentPrintsLinkTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username="tester13", password="pw")
+        self.client.force_login(self.user)
+        self.print_log = PrintLog.objects.create(name="Recent Widget", printed_at=timezone.now(), status="confirmed")
+        PrintSpool.objects.create(print_log=self.print_log, spool=_make_spool(), grams_used=10, slicer_hex="#E4BD68")
+
+    def test_recent_print_links_to_its_edit_panel_in_history(self):
+        html = self.client.get(reverse("dashboard")).content.decode()
+        self.assertIn(f'{reverse("print-history")}?edit={self.print_log.pk}', html)
+
+    def test_history_opens_the_requested_edit_panel_only(self):
+        other = PrintLog.objects.create(name="Other", printed_at=timezone.now(), status="confirmed")
+        html = self.client.get(reverse("print-history"), {"edit": self.print_log.pk}).content.decode()
+        self.assertIn(f'<tr id="edit-spools-row-{self.print_log.pk}" class="">', html)
+        self.assertIn(f'<tr id="edit-spools-row-{other.pk}" class="hidden">', html)
+
+    def test_non_numeric_edit_param_is_ignored(self):
+        response = self.client.get(reverse("print-history"), {"edit": "abc"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(f'<tr id="edit-spools-row-{self.print_log.pk}" class="hidden">', response.content.decode())
 
 
 class DashboardPendingAssignmentTests(TestCase):

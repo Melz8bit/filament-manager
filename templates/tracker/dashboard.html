@@ -156,8 +156,10 @@
             {% if recent_prints %}
             <ul class="divide-y divide-gray-100 dark:divide-gray-700">
                 {% for print in recent_prints %}
-                <li class="px-5 py-3">
-                    <div class="flex items-start justify-between gap-3">
+                <li>
+                    <a href="{% url 'print-history' %}?edit={{ print.pk }}"
+                       title="Edit spools for this print"
+                       class="flex items-start justify-between gap-3 px-5 py-3 hover:bg-gray-50 transition-colors dark:hover:bg-gray-700">
                         <div class="min-w-0">
                             <p class="text-sm font-medium text-gray-900 truncate dark:text-gray-100">{{ print.name }}</p>
                             <div class="mt-1 flex flex-wrap gap-1">
@@ -175,7 +177,7 @@
                             <p class="text-xs text-gray-400 dark:text-gray-500">{{ print.printed_at|date:"M j, Y" }}</p>
                             <p class="mt-0.5 text-sm font-medium text-gray-700 dark:text-gray-300">{{ print.total_grams_used|floatformat:1 }}g</p>
                         </div>
-                    </div>
+                    </a>
                 </li>
                 {% endfor %}
             </ul>

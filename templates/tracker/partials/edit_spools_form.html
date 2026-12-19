@@ -1,5 +1,5 @@
 <div id="edit-spools-form-{% if mobile %}mobile-{% endif %}{{ print.pk }}"
-     class="{% if mobile %}hidden mt-2{% endif %} text-left">
+     class="{% if mobile %}{% if edit_pk != print.pk %}hidden {% endif %}mt-2{% endif %} text-left">
     <p class="text-xs text-gray-600 dark:text-gray-400 mb-2">
         Wrong spool credited? Correct it per slot — inventory is adjusted automatically.
     </p>

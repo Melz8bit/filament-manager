@@ -38,25 +38,55 @@ def auto_create_print_log(printer, gcode_file, subtask_name):
     # (which reflects what was selected at slice time and can be stale if the loaded
     # spool was swapped afterward without re-slicing).
     assignments = {a.slot: a.spool for a in printer.slot_assignments.select_related("spool")}
+    planned = [(slot, assignments.get(slot.get("ams_slot"))) for slot in slots]
 
-    print_log = PrintLog.objects.create(
-        name=(subtask_name or filename)[:PRINT_NAME_MAX_LENGTH],
-        printed_at=timezone.now(),
-        source="gcode",
-        source_file=ContentFile(data, name=filename),
-        status="pending_assignment",
-        printer=printer,
-    )
-    for slot in slots:
-        PrintSpool.objects.create(
-            print_log=print_log,
-            grams_used=slot["grams"],
-            slicer_hex=slot["hex"],
-            slicer_material=slot["material"],
-            spool=assignments.get(slot.get("ams_slot")),
+    # Confirm (and deduct inventory) immediately when every slot has a mapped spool
+    # with enough filament left; corrections happen afterward via Edit Spools in
+    # Print History. Anything else — an unmapped slot, or a mapped spool that's too
+    # low (e.g. the AMS will roll over to a backup) — is left pending_assignment so
+    # it surfaces in the dashboard's Needs Spool Assignment banner instead.
+    needed_by_spool = {}
+    for slot, spool in planned:
+        if spool:
+            needed_by_spool[spool.pk] = needed_by_spool.get(spool.pk, 0.0) + float(slot["grams"])
+    spools_by_pk = {spool.pk: spool for _, spool in planned if spool}
+    shortfalls = [
+        spools_by_pk[pk] for pk, needed in needed_by_spool.items()
+        if needed > float(spools_by_pk[pk].remaining_g)
+    ]
+    unmapped = [slot.get("ams_slot") for slot, spool in planned if not spool]
+    auto_confirm = not unmapped and not shortfalls
+
+    with transaction.atomic():
+        print_log = PrintLog.objects.create(
+            name=(subtask_name or filename)[:PRINT_NAME_MAX_LENGTH],
+            printed_at=timezone.now(),
+            source="gcode",
+            source_file=ContentFile(data, name=filename),
+            status="confirmed" if auto_confirm else "pending_assignment",
+            printer=printer,
         )
+        for slot, spool in planned:
+            PrintSpool.objects.create(
+                print_log=print_log,
+                grams_used=slot["grams"],
+                slicer_hex=slot["hex"],
+                slicer_material=slot["material"],
+                spool=spool,
+            )
+        if auto_confirm:
+            for pk, needed in needed_by_spool.items():
+                spool = spools_by_pk[pk]
+                spool.remaining_g = spool.remaining_g - needed
+                spool.save()
 
-    logger.info("Printer %s: auto-created print log #%s (%r), %d slot(s)", printer.name, print_log.pk, print_log.name, len(slots))
+    if auto_confirm:
+        logger.info("Printer %s: auto-confirmed print log #%s (%r), %d slot(s)", printer.name, print_log.pk, print_log.name, len(slots))
+    else:
+        logger.info(
+            "Printer %s: print log #%s (%r) left pending assignment (unmapped slots: %s; low spools: %s)",
+            printer.name, print_log.pk, print_log.name, unmapped, [str(s) for s in shortfalls],
+        )
     return print_log
 
 

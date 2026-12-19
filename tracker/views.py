@@ -1230,6 +1230,10 @@ class PrintHistoryView(LoginRequiredMixin, ListView):
         )
         ctx["spools"] = Spool.objects.order_by("brand", "color_name")
         ctx["f"] = self.request.GET
+        # ?edit=<pk> (linked from the dashboard's Recent Prints) opens that print's
+        # Edit Spools panel on load.
+        edit_raw = self.request.GET.get("edit", "")
+        ctx["edit_pk"] = int(edit_raw) if edit_raw.isdigit() else None
         return ctx
 
 
