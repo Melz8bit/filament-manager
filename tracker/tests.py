@@ -1492,6 +1492,113 @@ class ReconcileActiveTrayTests(TestCase):
         self.assertFalse(reconcile_active_tray(print_log.pk, "External"))
 
 
+class AmsBackupSpoolTests(TestCase):
+    """When the mapped spool can't cover a slot, the remainder comes from another AMS
+    slot holding the same material + color — what the AMS auto-refill itself does."""
+
+    def setUp(self):
+        self.printer = Printer.objects.create(
+            name="P1S", ip_address="192.168.1.208", access_code="test-access-code-10",
+            serial_number="TEST-SERIAL-BACKUP",
+        )
+        self.primary = self._map("Slot 1", remaining_g=100)
+        self.gcode = b"; total filament weight [g] : 200\n; filament_colour = #000000\n; filament_type = PLA\n"
+
+    def _map(self, slot, remaining_g, color_hex="#000000", material="PLA"):
+        spool = _make_spool(color_name="Black", color_hex=color_hex, material=material, remaining_g=remaining_g)
+        PrinterSlotAssignment.objects.create(printer=self.printer, slot=slot, spool=spool)
+        return spool
+
+    def _create(self):
+        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("W_plate_1.gcode", self.gcode)):
+            return auto_create_print_log(self.printer, "W.gcode.3mf", "W")
+
+    def _rows(self, print_log):
+        return [(ps.spool_id, round(ps.grams_used, 2)) for ps in print_log.spools_used.order_by("pk")]
+
+    def _remaining(self, spool):
+        spool.refresh_from_db()
+        return spool.remaining_g
+
+    def test_runs_primary_to_empty_then_uses_the_matching_backup(self):
+        backup = self._map("Slot 3", remaining_g=500)
+        print_log = self._create()
+        self.assertEqual(print_log.status, "confirmed")
+        self.assertEqual(self._rows(print_log), [(self.primary.pk, 100), (backup.pk, 100)])
+        self.assertEqual(self._remaining(self.primary), 0)
+        self.assertEqual(self._remaining(backup), 400)
+
+    def test_chains_through_several_backups_in_slot_order(self):
+        first = self._map("Slot 3", remaining_g=60)
+        second = self._map("Slot 4", remaining_g=500)
+        print_log = self._create()
+        self.assertEqual(self._rows(print_log), [(self.primary.pk, 100), (first.pk, 60), (second.pk, 40)])
+
+    def test_different_color_or_material_is_not_a_backup(self):
+        self._map("Slot 2", remaining_g=500, color_hex="#111111")
+        self._map("Slot 3", remaining_g=500, material="PETG")
+        print_log = self._create()
+        self.assertEqual(print_log.status, "pending_assignment")
+        self.assertEqual(self._rows(print_log), [(self.primary.pk, 200)])
+        self.assertEqual(self._remaining(self.primary), 100)
+
+    def test_not_enough_matching_filament_overall_stays_pending_untouched(self):
+        backup = self._map("Slot 3", remaining_g=50)
+        print_log = self._create()
+        self.assertEqual(print_log.status, "pending_assignment")
+        self.assertEqual(self._rows(print_log), [(self.primary.pk, 200)])
+        self.assertEqual(self._remaining(backup), 50)
+
+    def test_external_holder_is_never_a_backup(self):
+        self._map("External", remaining_g=500)
+        self.assertEqual(self._create().status, "pending_assignment")
+
+    def test_external_print_does_not_fail_over_to_the_ams(self):
+        PrinterSlotAssignment.objects.filter(slot="Slot 1").update(spool=self._map("Slot 2", remaining_g=500))
+        external = self._map("External", remaining_g=100)
+        print_log = self._create()
+        reconcile_active_tray(print_log.pk, "External")
+        print_log.refresh_from_db()
+        self.assertEqual(print_log.status, "pending_assignment")
+        self.assertEqual(self._rows(print_log), [(external.pk, 200)])
+
+    def test_tray_reconcile_collapses_a_split_before_re_planning(self):
+        backup = self._map("Slot 3", remaining_g=500)
+        external = self._map("External", remaining_g=800)
+        print_log = self._create()
+        self.assertTrue(reconcile_active_tray(print_log.pk, "External"))
+        print_log.refresh_from_db()
+        self.assertEqual(print_log.status, "confirmed")
+        self.assertEqual(self._rows(print_log), [(external.pk, 200)])
+        self.assertEqual(self._remaining(self.primary), 100)
+        self.assertEqual(self._remaining(backup), 500)
+        self.assertEqual(self._remaining(external), 600)
+
+
+class AutoFailSplitPrintTests(TestCase):
+    """A failed print split across primary + backup: what printed came off the primary
+    first, so the unprinted remainder is credited to the backup first."""
+
+    def test_unprinted_remainder_credits_backup_before_primary(self):
+        primary = _make_spool(color_name="White", color_hex="#FFFFFF", remaining_g=0)
+        backup = _make_spool(color_name="White", color_hex="#FFFFFF", remaining_g=490)
+        print_log = PrintLog.objects.create(
+            name="Split", printed_at=timezone.now(), source="gcode", status="confirmed",
+            source_file=SimpleUploadedFile("split_plate_1.gcode", _FOUR_LAYER_GCODE),
+        )
+        first = PrintSpool.objects.create(print_log=print_log, spool=primary, grams_used=30, slicer_hex="#FFFFFF", slicer_material="PLA")
+        second = PrintSpool.objects.create(print_log=print_log, spool=backup, grams_used=10, slicer_hex="#FFFFFF", slicer_material="PLA")
+
+        # Layer 2 of 4 -> 10g of 40g printed, all of it from the primary.
+        self.assertTrue(auto_fail_print_log(print_log, failed_layer=2))
+        first.refresh_from_db(); second.refresh_from_db()
+        self.assertAlmostEqual(first.grams_returned, 20)
+        self.assertAlmostEqual(second.grams_returned, 10)
+        primary.refresh_from_db(); backup.refresh_from_db()
+        self.assertAlmostEqual(primary.remaining_g, 20)
+        self.assertAlmostEqual(backup.remaining_g, 500)
+
+
 class ListenerActiveTrayWiringTests(TestCase):
     """The tray is read once, at the first message actually reporting layer >= 1."""
 

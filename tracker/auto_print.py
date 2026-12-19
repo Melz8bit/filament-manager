@@ -38,8 +38,6 @@ def auto_create_print_log(printer, gcode_file, subtask_name):
     # what's physically loaded, rather than the gcode's own embedded filament color
     # (which reflects what was selected at slice time and can be stale if the loaded
     # spool was swapped afterward without re-slicing).
-    assignments = _slot_assignments(printer)
-
     with transaction.atomic():
         print_log = PrintLog.objects.create(
             name=(subtask_name or filename)[:PRINT_NAME_MAX_LENGTH],
@@ -57,8 +55,8 @@ def auto_create_print_log(printer, gcode_file, subtask_name):
                 slicer_hex=slot["hex"],
                 slicer_material=slot["material"],
             )
-            planned.append((ps, assignments.get(slot.get("ams_slot"))))
-        _settle(print_log, planned)
+            planned.append((ps, slot.get("ams_slot")))
+        _settle(print_log, printer, planned)
 
     logger.info(
         "Printer %s: auto-created print log #%s (%r), %d slot(s), %s",
@@ -82,20 +80,28 @@ def reconcile_active_tray(print_log_id, tray_label):
     )
     if print_log is None or print_log.printer is None:
         return False
-    spools_used = list(print_log.spools_used.select_related("spool"))
-    if len(spools_used) != 1:
+    # A single-filament print may already be split across a primary spool and AMS
+    # backup(s) (see _settle) — rows sharing one slicer color/material, in pk order.
+    spools_used = list(print_log.spools_used.select_related("spool").order_by("pk"))
+    if not spools_used or len({(ps.slicer_hex, ps.slicer_material) for ps in spools_used}) != 1:
         return False
-    ps = spools_used[0]
+    primary = spools_used[0]
     target = _slot_assignments(print_log.printer).get(tray_label)
-    if target is not None and target.pk == ps.spool_id:
+    if (target.pk if target else None) == primary.spool_id:
         return False
 
     with transaction.atomic():
-        if print_log.status == "confirmed" and ps.spool:
-            ps.spool.remaining_g = min(ps.spool.full_weight_g, ps.spool.remaining_g + float(ps.grams_used))
-            ps.spool.save()
-            print_log.status = "pending_assignment"
-        _settle(print_log, [(ps, target)])
+        if print_log.status == "confirmed":
+            for ps in spools_used:
+                if ps.spool:
+                    ps.spool.remaining_g = min(ps.spool.full_weight_g, ps.spool.remaining_g + float(ps.grams_used))
+                    ps.spool.save()
+        # Collapse any backup split back into one row, then re-plan from the real tray.
+        primary.grams_used = sum(float(ps.grams_used) for ps in spools_used)
+        primary.save()
+        for ps in spools_used[1:]:
+            ps.delete()
+        _settle(print_log, print_log.printer, [(primary, tray_label)])
 
     logger.info(
         "Print log #%s (%r): active tray is %s -> spool %s, %s",
@@ -105,36 +111,92 @@ def reconcile_active_tray(print_log_id, tray_label):
 
 
 def _slot_assignments(printer):
-    return {a.slot: a.spool for a in printer.slot_assignments.select_related("spool")}
+    return {a.slot: a.spool for a in printer.slot_assignments.select_related("spool") if a.spool}
 
 
-def _settle(print_log, planned):
-    """planned: [(PrintSpool, Spool-or-None)] for a print with nothing currently
-    deducted. Assigns each spool, then confirms (deducting inventory) when every slot
-    has a spool with enough filament left; corrections happen afterward via Edit Spools
-    in Print History. Otherwise — an unmapped slot, or a spool that's too low (e.g.
-    the AMS will roll over to a backup) — the print stays pending_assignment so it
-    surfaces in the dashboard's Needs Spool Assignment banner instead."""
-    needed_by_spool = {}
-    spools_by_pk = {}
-    for ps, spool in planned:
-        ps.spool = spool
-        ps.save()
-        if spool:
-            spools_by_pk[spool.pk] = spool
-            needed_by_spool[spool.pk] = needed_by_spool.get(spool.pk, 0.0) + float(ps.grams_used)
-
-    ready = all(spool for _, spool in planned) and all(
-        needed <= float(spools_by_pk[pk].remaining_g) for pk, needed in needed_by_spool.items()
+def _same_filament(a, b):
+    """What the AMS itself matches on for auto-refill: same material and color. Exact
+    hex is right here — the color the printer sees for each slot is the spool's own
+    color_hex, written back to it by bambu_commands."""
+    return (a.material or "").strip().lower() == (b.material or "").strip().lower() and (
+        (a.color_hex or "").strip().lower() == (b.color_hex or "").strip().lower()
     )
-    if ready:
-        for pk, needed in needed_by_spool.items():
-            spool = spools_by_pk[pk]
-            spool.remaining_g = spool.remaining_g - needed
-            spool.save()
-        print_log.status = "confirmed"
-    else:
+
+
+def _settle(print_log, printer, planned):
+    """planned: [(PrintSpool, slot label)] for a print with nothing currently deducted.
+
+    Each slot draws from the spool the Printers tab maps to that slot; if that spool
+    doesn't have enough filament left, the remainder comes from backup spools the way
+    the AMS auto-refill does it — other AMS slots on this printer holding the same
+    material + color and not already used as another filament's primary in this
+    print, in slot order. The primary is run down to empty first; each extra spool
+    gets its own PrintSpool row (same slicer color/material) after the primary's.
+
+    If every slot is covered, the print is confirmed and inventory deducted
+    (corrections happen afterward via Edit Spools in Print History). Otherwise — an
+    unmapped slot, or not enough matching filament loaded — nothing is split or
+    deducted: the primary is pre-filled and the print stays pending_assignment so it
+    surfaces in the dashboard's Needs Spool Assignment banner instead."""
+    assignments = _slot_assignments(printer)
+    primary_pks = {assignments[label].pk for _, label in planned if label in assignments}
+    backup_pool = [
+        spool for label, spool in sorted(assignments.items())
+        if label != "External" and spool.pk not in primary_pks
+    ]
+    available = {}  # spool pk -> grams still unclaimed by earlier slots in this print
+
+    def take(spool, wanted):
+        available.setdefault(spool.pk, float(spool.remaining_g))
+        got = max(0.0, min(wanted, available[spool.pk]))
+        available[spool.pk] -= got
+        return got
+
+    allocations = []  # [(ps, [(spool, grams), ...])]
+    ready = True
+    for ps, label in planned:
+        primary = assignments.get(label)
+        if primary is None:
+            ready = False
+            allocations.append((ps, None, []))
+            continue
+        chain = [primary]
+        if label != "External":  # the AMS doesn't fail over from/to the external holder
+            chain += [s for s in backup_pool if _same_filament(s, primary)]
+        parts, needed = [], float(ps.grams_used)
+        for spool in chain:
+            got = take(spool, needed)
+            if got > 0:
+                parts.append((spool, got))
+                needed -= got
+            if needed <= 1e-6:
+                break
+        if needed > 1e-6:
+            ready = False
+        allocations.append((ps, primary, parts or [(primary, 0.0)]))
+
+    if not ready:
+        for ps, primary, _ in allocations:
+            ps.spool = primary
+            ps.save()
         print_log.status = "pending_assignment"
+        print_log.save()
+        return
+
+    for ps, _, parts in allocations:
+        (first_spool, first_grams), *backups = parts
+        ps.spool = first_spool
+        ps.grams_used = first_grams
+        ps.save()
+        for spool, grams in backups:
+            PrintSpool.objects.create(
+                print_log=print_log, spool=spool, grams_used=grams,
+                slicer_hex=ps.slicer_hex, slicer_material=ps.slicer_material,
+            )
+        for spool, grams in parts:
+            spool.remaining_g = spool.remaining_g - grams
+            spool.save()
+    print_log.status = "confirmed"
     print_log.save()
 
 
@@ -170,14 +232,29 @@ def auto_fail_print_log(print_log, failed_layer):
         )
         return False
 
+    # Rows sharing one slicer color/material are a primary spool plus AMS backup(s)
+    # (see _settle), consumed in pk order: the filament actually printed comes off
+    # the primary first, so the unprinted remainder is credited to the backups first.
+    groups = {}
+    for ps in print_log.spools_used.select_related("spool").order_by("pk"):
+        groups.setdefault((ps.slicer_hex, ps.slicer_material), []).append(ps)
+    remaining_for = {}
+    for key, rows in groups.items():
+        fraction = remaining_by_key.get(key)
+        if fraction is None:
+            fraction = 1 - (failed_layer / total_layers)
+        fraction = max(0.0, min(1.0, fraction))
+        printed_left = sum(float(ps.grams_used) for ps in rows) * (1 - fraction)
+        for ps in rows:
+            printed = min(float(ps.grams_used), printed_left)
+            printed_left -= printed
+            remaining_for[ps.pk] = float(ps.grams_used) - printed
+
     was_confirmed = print_log.status == "confirmed"
     with transaction.atomic():
-        for ps in print_log.spools_used.select_related("spool"):
-            fraction = remaining_by_key.get((ps.slicer_hex, ps.slicer_material))
-            if fraction is None:
-                fraction = 1 - (failed_layer / total_layers)
+        for ps in [ps for rows in groups.values() for ps in rows]:
             grams_used = float(ps.grams_used)
-            remaining_grams = max(0.0, min(grams_used, grams_used * fraction))
+            remaining_grams = remaining_for[ps.pk]
 
             if ps.spool:
                 if was_confirmed:
