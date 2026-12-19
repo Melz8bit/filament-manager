@@ -251,7 +251,10 @@ def _build_slot_dict(ps, all_spools, preferred_spool_id=None):
     """Build the template context for one spool-assignment row, including whether the
     selected spool has enough remaining_g to cover the slot — used to flag it in the UI
     up front rather than relying on client-side JS alone."""
-    if preferred_spool_id:
+    # The preferred spool (e.g. the Printers-tab slot's spool on an auto-created print)
+    # may be missing from all_spools because it's already at 0g — fall back to ranking
+    # rather than leaving the browser to default to the first spool alphabetically.
+    if preferred_spool_id and any(s.pk == preferred_spool_id for s in all_spools):
         best_pk = preferred_spool_id
     else:
         ranked = rank_spools_by_material_and_color(ps.slicer_hex, ps.slicer_material, all_spools)

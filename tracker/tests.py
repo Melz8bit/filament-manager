@@ -1575,6 +1575,45 @@ class AmsBackupSpoolTests(TestCase):
         self.assertEqual(self._remaining(external), 600)
 
 
+class NoBackupGoesToDashboardTests(TestCase):
+    """No backup in the AMS -> the print waits on the dashboard's pending card, and its
+    assignment screen pre-selects the slot's spool flagged short so the user can pick
+    the overflow spool."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="tester15", password="pw")
+        self.client.force_login(self.user)
+        self.printer = Printer.objects.create(
+            name="P1S", ip_address="192.168.1.209", access_code="test-access-code-11",
+            serial_number="TEST-SERIAL-OVERFLOW",
+        )
+        self.gcode = b"; total filament weight [g] : 200\n; filament_colour = #000000\n; filament_type = PLA\n"
+
+    def _create(self, slot_spool):
+        PrinterSlotAssignment.objects.create(printer=self.printer, slot="Slot 1", spool=slot_spool)
+        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("W_plate_1.gcode", self.gcode)):
+            return auto_create_print_log(self.printer, "W.gcode.3mf", "Overflow Widget")
+
+    def test_short_spool_is_preselected_and_flagged_on_the_assignment_screen(self):
+        spool = _make_spool(color_name="Black", color_hex="#000000", remaining_g=100)
+        print_log = self._create(spool)
+        self.assertIn(reverse("spool-assignment", args=[print_log.pk]), self.client.get(reverse("dashboard")).content.decode())
+
+        response = self.client.get(reverse("spool-assignment", args=[print_log.pk]))
+        slot = response.context["slots"][0]
+        self.assertEqual(slot["best_pk"], spool.pk)
+        self.assertTrue(slot["insufficient"])
+        self.assertAlmostEqual(slot["shortfall"], 100)
+
+    def test_empty_slot_spool_falls_back_to_the_best_match(self):
+        empty = _make_spool(brand="Aaa", color_name="Black", color_hex="#000000", remaining_g=0)
+        match = _make_spool(brand="Zzz", color_name="Black", color_hex="#000000", remaining_g=800)
+        _make_spool(brand="Aaa", color_name="Red", color_hex="#FF0000", remaining_g=800)
+        print_log = self._create(empty)
+        response = self.client.get(reverse("spool-assignment", args=[print_log.pk]))
+        self.assertEqual(response.context["slots"][0]["best_pk"], match.pk)
+
+
 class AutoFailSplitPrintTests(TestCase):
     """A failed print split across primary + backup: what printed came off the primary
     first, so the unprinted remainder is credited to the backup first."""
