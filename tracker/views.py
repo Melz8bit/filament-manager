@@ -487,20 +487,34 @@ def _ranked_bars(rows, label_fn, value_key="total", color_fn=None):
     return bars
 
 
-@login_required
-def dashboard(request):
-    _well_stocked_sibling = Spool.objects.filter(
-        brand=OuterRef("brand"),
-        color_name=OuterRef("color_name"),
-        material=OuterRef("material"),
-        remaining_g__gte=LOW_STOCK_THRESHOLD_G,
+def _siblings(**filters):
+    """Other-spools-of-the-same-filament subquery (same brand, color and material)."""
+    return Exists(Spool.objects.filter(
+        brand=OuterRef("brand"), color_name=OuterRef("color_name"), material=OuterRef("material"), **filters,
+    ))
+
+
+def _visible_spools():
+    """Spools worth listing: an empty one is hidden while another spool of the same
+    filament still has some left. Shared by the inventory and the dashboard's Low
+    Stock card so the two always agree."""
+    return Spool.objects.annotate(has_live_sibling=_siblings(remaining_g__gt=0)).exclude(
+        remaining_g=0, has_live_sibling=True
     )
-    low_stock_spools = (
-        Spool.objects.annotate(has_well_stocked_sibling=Exists(_well_stocked_sibling))
+
+
+def _low_stock(spools):
+    """Narrows to low spools that no well-stocked spool of the same filament covers."""
+    return (
+        spools.annotate(has_well_stocked_sibling=_siblings(remaining_g__gte=LOW_STOCK_THRESHOLD_G))
         .filter(remaining_g__lt=LOW_STOCK_THRESHOLD_G)
         .exclude(has_well_stocked_sibling=True)
-        .order_by("remaining_g")
     )
+
+
+@login_required
+def dashboard(request):
+    low_stock_spools = _low_stock(_visible_spools()).order_by("remaining_g")
     total_grams = (
         PrintSpool.objects.filter(print_log__status="confirmed")
         .aggregate(total=Sum("grams_used"))["total"] or 0
@@ -557,25 +571,7 @@ class SpoolListView(LoginRequiredMixin, ListView):
     }
 
     def get_queryset(self):
-        live_sibling = Spool.objects.filter(
-            brand=OuterRef("brand"),
-            color_name=OuterRef("color_name"),
-            material=OuterRef("material"),
-            remaining_g__gt=0,
-        )
-        well_stocked_sibling = Spool.objects.filter(
-            brand=OuterRef("brand"),
-            color_name=OuterRef("color_name"),
-            material=OuterRef("material"),
-            remaining_g__gte=LOW_STOCK_THRESHOLD_G,
-        )
-        qs = (
-            Spool.objects.annotate(
-                has_live_sibling=Exists(live_sibling),
-                has_well_stocked_sibling=Exists(well_stocked_sibling),
-            )
-            .exclude(remaining_g=0, has_live_sibling=True)
-        )
+        qs = _visible_spools()
         if brand := self.request.GET.get("brand"):
             qs = qs.filter(brand=brand)
         if material := self.request.GET.get("material"):
@@ -583,7 +579,7 @@ class SpoolListView(LoginRequiredMixin, ListView):
         if color := self.request.GET.get("color"):
             qs = qs.filter(color_name__icontains=color)
         if self.request.GET.get("low_stock"):
-            qs = qs.filter(remaining_g__lt=LOW_STOCK_THRESHOLD_G).exclude(has_well_stocked_sibling=True)
+            qs = _low_stock(qs)
         order = self._SORT_MAP.get(self.request.GET.get("sort", "brand_asc"), ("brand", "color_name"))
         return qs.order_by(*order)
 

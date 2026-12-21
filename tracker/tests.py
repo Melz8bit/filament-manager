@@ -1762,3 +1762,31 @@ class MultiColorPrinterFileTests(TestCase):
         remaining, total = estimate_remaining_by_layer(BytesIO(gcode), "gcode", 2)
         self.assertEqual(total, 4)
         self.assertAlmostEqual(remaining[("#000000", "PLA")], 0.75)
+
+
+class LowStockMatchesInventoryTests(TestCase):
+    """The dashboard's Low Stock card listed an empty spool the inventory hides."""
+
+    def setUp(self):
+        self.client.force_login(User.objects.create_user(username="tester16", password="pw"))
+
+    def _low_stock(self):
+        dashboard = set(self.client.get(reverse("dashboard")).context["low_stock_spools"])
+        inventory = set(self.client.get(reverse("spool-list"), {"low_stock": 1}).context["spools"])
+        self.assertEqual(dashboard, inventory)
+        return dashboard
+
+    def test_empty_spool_is_hidden_while_another_has_filament_left(self):
+        _make_spool(remaining_g=0)
+        partial = _make_spool(remaining_g=22)
+        self.assertEqual(self._low_stock(), {partial})
+
+    def test_empty_spool_is_listed_when_it_is_the_last_of_its_filament(self):
+        empty = _make_spool(remaining_g=0)
+        _make_spool(color_name="Other", remaining_g=500)
+        self.assertEqual(self._low_stock(), {empty})
+
+    def test_low_spool_is_hidden_when_a_well_stocked_one_exists(self):
+        _make_spool(remaining_g=22)
+        _make_spool(remaining_g=800)
+        self.assertEqual(self._low_stock(), set())
