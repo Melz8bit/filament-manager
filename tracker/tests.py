@@ -8,10 +8,12 @@ from io import BytesIO
 from unittest import mock
 
 from django.contrib.auth.models import User
+from django.contrib.staticfiles import finders
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
+from PIL import Image
 
 from .auto_print import auto_create_print_log, auto_fail_print_log, reconcile_active_tray
 from .bambu_commands import _slot_label_to_ids, _to_bambu_color, _tray_info_idx_for_material
@@ -1790,3 +1792,68 @@ class LowStockMatchesInventoryTests(TestCase):
         _make_spool(remaining_g=22)
         _make_spool(remaining_g=800)
         self.assertEqual(self._low_stock(), set())
+
+
+class ShareToQueueTests(TestCase):
+    """Android Share menu -> pre-filled Add to Queue form (web app manifest share_target)."""
+
+    MODEL = "https://makerworld.com/en/models/2599617-parametric-organizer?from=share#profileId-42"
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="tester17", password="pw")
+        self.client.force_login(self.user)
+
+    def _share(self, **params):
+        with mock.patch("tracker.views.urllib.request.urlopen") as urlopen:
+            response = self.client.get(reverse("queue-add"), params)
+        urlopen.assert_not_called()  # opening the form must never fetch the shared link
+        self.assertEqual(PrintLog.objects.count(), 0)
+        return response
+
+    def test_manifest_is_public_and_points_at_the_queue_form(self):
+        self.client.logout()
+        response = self.client.get(reverse("web-manifest"))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "application/manifest+json")
+        manifest = response.json()
+        self.assertEqual(manifest["share_target"]["action"], reverse("queue-add"))
+        self.assertEqual(manifest["share_target"]["method"], "GET")
+        for icon in manifest["icons"]:
+            path = finders.find(icon["src"].removeprefix("/static/"))
+            with Image.open(path) as image:
+                self.assertEqual(f"{image.width}x{image.height}", icon["sizes"])
+
+    def test_pages_link_to_the_manifest(self):
+        self.assertContains(self.client.get(reverse("queue-add")), f'rel="manifest" href="{reverse("web-manifest")}"')
+
+    def test_link_inside_shared_text(self):
+        context = self._share(text=f"Check out this model: {self.MODEL}. Enjoy!").context
+        self.assertEqual(context["source_url"], self.MODEL)
+        self.assertEqual(context["name"], "Parametric Organizer")
+
+    def test_link_in_url_field_with_title_when_link_has_no_name(self):
+        context = self._share(title="Cable Clip", url="https://www.thingiverse.com/thing:123").context
+        self.assertEqual((context["source_url"], context["name"]), ("https://www.thingiverse.com/thing:123", "Cable Clip"))
+
+    def test_shared_text_without_a_link_keeps_the_text(self):
+        response = self._share(text="javascript:alert(1) <b>hi</b>")
+        self.assertEqual(response.context["source_url"], "")
+        self.assertContains(response, "No link found")
+        self.assertContains(response, "&lt;b&gt;hi&lt;/b&gt;")
+
+    def test_plain_form_is_unchanged(self):
+        response = self.client.get(reverse("queue-add"))
+        self.assertContains(response, "autofocus")
+        self.assertNotContains(response, "No link found")
+
+    def test_share_survives_signing_in(self):
+        self.client.logout()
+        login = self.client.get(reverse("queue-add"), {"text": f"Look {self.MODEL}"})
+        response = self.client.post(login["Location"], {"username": "tester17", "password": "pw"}, follow=True)
+        self.assertEqual(response.context["source_url"], self.MODEL)
+
+    def test_submitting_the_shared_form_queues_it(self):
+        with mock.patch("tracker.views._fetch_makerworld_filaments", return_value=[]):
+            self.client.post(reverse("queue-add"), {"source_url": self.MODEL, "name": "Parametric Organizer"})
+        print_log = PrintLog.objects.get()
+        self.assertEqual((print_log.status, print_log.source_url), ("queued", self.MODEL))

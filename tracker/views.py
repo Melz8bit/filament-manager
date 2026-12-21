@@ -12,8 +12,9 @@ from django.views.decorators.http import require_POST
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib import messages
 from django.core.files.base import ContentFile
-from django.http import HttpResponse, Http404
+from django.http import HttpResponse, Http404, JsonResponse
 from django.shortcuts import render, get_object_or_404, redirect
+from django.templatetags.static import static
 from django.urls import reverse, reverse_lazy
 from urllib.parse import urlencode
 from django.utils import timezone
@@ -1069,9 +1070,56 @@ class QueueListView(LoginRequiredMixin, ListView):
         return PrintLog.objects.filter(status="queued").order_by("-created_at")
 
 
+def web_manifest(request):
+    """Lets Android install the site as an app and list it in the Share menu. Public
+    (no login): browsers fetch it without cookies, and it holds nothing private."""
+    return JsonResponse({
+        "id": "/",
+        "name": "Filament Tracker",
+        "short_name": "Filament",
+        "start_url": "/",
+        "scope": "/",
+        "display": "standalone",
+        "theme_color": "#4338ca",
+        "background_color": "#f3f4f6",
+        "icons": [
+            {"src": static(f"app-icon-{size}.png"), "sizes": f"{size}x{size}", "type": "image/png", "purpose": purpose}
+            for size in (192, 512) for purpose in ("any", "maskable")
+        ],
+        "share_target": {
+            "action": reverse("queue-add"),
+            "method": "GET",
+            "params": {"title": "title", "text": "text", "url": "url"},
+        },
+    }, content_type="application/manifest+json")
+
+
+def _parse_share(title, text, url):
+    """(link, name) from what Android's Share menu sends. Most apps put the link
+    inside the text ("Check out this model https://...") and leave url empty."""
+    match = None
+    for value in (url, text, title):
+        if match := re.search(r"https?://[^\s<>\"']+", value, re.IGNORECASE):
+            break
+    link = match.group(0).rstrip(".,;:!?)]}") if match else ""
+    title = re.sub(r"https?://\S+", "", title, flags=re.IGNORECASE).strip()
+    return link, (_title_from_url_slug(link) or title)[:PRINT_NAME_MAX_LENGTH]
+
+
 class QueueAddView(LoginRequiredMixin, View):
     def get(self, request):
-        return render(request, "tracker/queue_add.html")
+        """Blank form, or pre-filled when opened from Android's Share menu. Only fills
+        in the form: nothing is saved, and the link isn't fetched, until it's submitted
+        — any website can link here with a URL of its choosing."""
+        title, text, url = (request.GET.get(key, "").strip() for key in ("title", "text", "url"))
+        if not (title or text or url):
+            return render(request, "tracker/queue_add.html")
+        link, name = _parse_share(title, text, url)
+        if not link:
+            messages.error(request, "No link found in what was shared. Paste the link below to add it.")
+        return render(request, "tracker/queue_add.html", {
+            "shared": True, "source_url": link, "name": name, "queue_notes": "" if link else text,
+        })
 
     def post(self, request):
         url = request.POST.get("source_url", "").strip()
