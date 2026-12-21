@@ -9,8 +9,6 @@
     <title>{% block title %}Filament Tracker{% endblock %}</title>
     <meta name="csrf-token" content="{{ csrf_token }}">
     <link rel="icon" type="image/png" href="{% static 'filament-icon.png' %}">
-    <link rel="manifest" href="{% url 'web-manifest' %}">
-    <meta name="theme-color" content="#4338ca">
     <link rel="stylesheet" href="{% static 'css/main.css' %}">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/flatpickr/dist/flatpickr.min.css">
     <style>
@@ -314,8 +312,6 @@
             </div>
             {% endif %}
         </nav>
-
-        {% if user.is_authenticated %}{% include "tracker/partials/app_update_bar.html" %}{% endif %}
 
         <!-- Flash messages -->
         {% if messages %}

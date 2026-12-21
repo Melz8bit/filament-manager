@@ -12,9 +12,8 @@ from django.views.decorators.http import require_POST
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib import messages
 from django.core.files.base import ContentFile
-from django.http import HttpResponse, Http404, JsonResponse
+from django.http import HttpResponse, Http404
 from django.shortcuts import render, get_object_or_404, redirect
-from django.templatetags.static import static
 from django.urls import reverse, reverse_lazy
 from urllib.parse import urlencode
 from django.utils import timezone
@@ -239,7 +238,7 @@ def _fetch_makerworld_filaments(url):
     ]
 
 
-from .constants import APP_VERSION, LOW_STOCK_THRESHOLD_G, PRINT_NAME_MAX_LENGTH
+from .constants import LOW_STOCK_THRESHOLD_G, PRINT_NAME_MAX_LENGTH
 from .parsers import parse_3mf, parse_gcode, estimate_remaining_by_layer
 from .utils import parse_filament_product, is_filament_product, rank_spools_by_material_and_color, generate_spool_label_png
 
@@ -1070,68 +1069,9 @@ class QueueListView(LoginRequiredMixin, ListView):
         return PrintLog.objects.filter(status="queued").order_by("-created_at")
 
 
-def web_manifest(request):
-    """Lets Android install the site as an app and list it in the Share menu. Public
-    (no login): browsers fetch it without cookies, and it holds nothing private."""
-    # Android has been reported to drop share targets whose action is a relative path.
-    # TLS ends at Cloudflare, so take the public scheme from its header: an http action
-    # on an https site would be rejected outright.
-    scheme = "https" if request.headers.get("X-Forwarded-Proto") == "https" else request.scheme
-    share_url = f"{scheme}://{request.get_host()}{reverse('queue-add')}"
-    return JsonResponse({
-        "id": "/",
-        "name": "Filament Tracker",
-        "short_name": "Filament",
-        "start_url": f"/?app={APP_VERSION}",  # "id" keeps it the same app when this changes
-        "scope": "/",
-        "display": "standalone",
-        "theme_color": "#4338ca",
-        "background_color": "#f3f4f6",
-        "icons": [
-            {"src": static(f"app-icon-{size}.png"), "sizes": f"{size}x{size}", "type": "image/png", "purpose": purpose}
-            for size in (192, 512) for purpose in ("any", "maskable")
-        ],
-        "share_target": {
-            "action": share_url,
-            "method": "GET",
-            "enctype": "application/x-www-form-urlencoded",
-            "params": {"title": "title", "text": "text", "url": "url"},
-        },
-    }, content_type="application/manifest+json")
-
-
-def install_app(request):
-    """Install button plus on-device checks. Public like the manifest, so installing
-    doesn't depend on signing in first."""
-    return render(request, "tracker/install.html")
-
-
-def _parse_share(title, text, url):
-    """(link, name) from what Android's Share menu sends. Most apps put the link
-    inside the text ("Check out this model https://...") and leave url empty."""
-    match = None
-    for value in (url, text, title):
-        if match := re.search(r"https?://[^\s<>\"']+", value, re.IGNORECASE):
-            break
-    link = match.group(0).rstrip(".,;:!?)]}") if match else ""
-    title = re.sub(r"https?://\S+", "", title, flags=re.IGNORECASE).strip()
-    return link, (_title_from_url_slug(link) or title)[:PRINT_NAME_MAX_LENGTH]
-
-
 class QueueAddView(LoginRequiredMixin, View):
     def get(self, request):
-        """Blank form, or pre-filled when opened from Android's Share menu. Only fills
-        in the form: nothing is saved, and the link isn't fetched, until it's submitted
-        — any website can link here with a URL of its choosing."""
-        title, text, url = (request.GET.get(key, "").strip() for key in ("title", "text", "url"))
-        if not (title or text or url):
-            return render(request, "tracker/queue_add.html")
-        link, name = _parse_share(title, text, url)
-        if not link:
-            messages.error(request, "No link found in what was shared. Paste the link below to add it.")
-        return render(request, "tracker/queue_add.html", {
-            "shared": True, "source_url": link, "name": name, "queue_notes": "" if link else text,
-        })
+        return render(request, "tracker/queue_add.html")
 
     def post(self, request):
         url = request.POST.get("source_url", "").strip()

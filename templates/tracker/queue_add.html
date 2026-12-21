@@ -19,9 +19,9 @@
                     <label for="source_url" class="block text-sm font-medium text-gray-700 dark:text-gray-300">URL</label>
                     <div class="mt-1">
                         <input type="url" id="source_url" name="source_url"
-                               placeholder="https://makerworld.com/..." value="{{ source_url }}"
+                               placeholder="https://makerworld.com/..."
                                class="block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm dark:border-gray-600 bg-white text-gray-900 placeholder-gray-400 dark:bg-gray-900 dark:text-gray-100 dark:placeholder-gray-500"
-                               {% if not shared %}autofocus{% endif %}
+                               autofocus
                                hx-get="{% url 'queue-fetch-title' %}"
                                hx-trigger="blur[this.value.length > 0 && !document.getElementById('name').value]"
                                hx-target="#name"
@@ -37,7 +37,7 @@
                     </label>
                     <div class="mt-1">
                         <input type="text" id="name" name="name"
-                               placeholder="e.g. Articulated Dragon" maxlength="60" value="{{ name }}"
+                               placeholder="e.g. Articulated Dragon" maxlength="60"
                                class="block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm dark:border-gray-600 bg-white text-gray-900 placeholder-gray-400 dark:bg-gray-900 dark:text-gray-100 dark:placeholder-gray-500">
                     </div>
                 </div>
@@ -49,7 +49,7 @@
                     <div class="mt-1">
                         <textarea id="queue_notes" name="queue_notes" rows="3"
                                   placeholder="e.g. print in red and white"
-                                  class="block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm dark:border-gray-600 bg-white text-gray-900 placeholder-gray-400 dark:bg-gray-900 dark:text-gray-100 dark:placeholder-gray-500">{{ queue_notes }}</textarea>
+                                  class="block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm dark:border-gray-600 bg-white text-gray-900 placeholder-gray-400 dark:bg-gray-900 dark:text-gray-100 dark:placeholder-gray-500"></textarea>
                     </div>
                 </div>
 
@@ -62,7 +62,7 @@
                 </a>
                 <button type="submit"
                         class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-indigo-700 transition-colors">
-                    Add to Queue
+                    Save to Queue
                 </button>
             </div>
         </form>
