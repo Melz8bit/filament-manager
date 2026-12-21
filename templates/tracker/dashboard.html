@@ -28,9 +28,8 @@
 </div>
 {% endif %}
 
-
 <!-- Stat strip -->
-<div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+<div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
     <a href="{% url 'spool-list' %}"
         class="bg-white rounded-xl shadow-sm border border-gray-200 p-5 transition-colors hover:bg-gray-50 dark:bg-gray-800 dark:border-gray-700 dark:hover:bg-gray-700">
         <p class="text-xs font-medium text-gray-500 uppercase tracking-wide dark:text-gray-400">Spools</p>
@@ -60,6 +59,51 @@
         <p class="mt-2 text-3xl font-bold text-gray-900 dark:text-gray-100">{{ total_grams|floatformat:0 }}<span class="text-lg font-medium text-gray-400 dark:text-gray-500"> g</span></p>
         <p class="mt-1 text-sm text-gray-400 dark:text-gray-500">across all prints</p>
     </a>
+</div>
+
+<!-- Recent prints -->
+<div class="mb-6 bg-white rounded-xl shadow-sm border border-gray-200 dark:bg-gray-800 dark:border-gray-700">
+    <div class="flex items-center justify-between px-5 py-4 border-b border-gray-100 dark:border-gray-700">
+        <h2 class="text-sm font-semibold text-gray-700 dark:text-gray-300">Recent Prints</h2>
+        <a href="{% url 'print-history' %}" class="text-xs text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 dark:hover:text-indigo-300">Full history →</a>
+    </div>
+    {% if recent_prints %}
+    <ul class="divide-y divide-gray-100 dark:divide-gray-700">
+        {% for print in recent_prints %}
+        <li>
+            <a href="{% url 'print-history' %}?edit={{ print.pk }}"
+               title="Edit spools for this print"
+               class="flex items-start justify-between gap-3 px-5 py-3 hover:bg-gray-50 transition-colors dark:hover:bg-gray-700">
+                <div class="min-w-0">
+                    <p class="text-sm font-medium text-gray-900 truncate dark:text-gray-100">{{ print.name }}</p>
+                    <div class="mt-1 flex flex-wrap gap-1">
+                        {% for ps in print.spools_used.all %}
+                        {% if ps.spool %}
+                        <span class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-400">
+                            <span class="w-2 h-2 rounded-full inline-block" style="background-color: {{ ps.spool.color_hex }}"></span>
+                            {{ ps.spool.brand }} {{ ps.spool.color_name }}
+                        </span>
+                        {% endif %}
+                        {% endfor %}
+                    </div>
+                </div>
+                <div class="text-right flex-shrink-0">
+                    <p class="text-xs text-gray-400 dark:text-gray-500">{{ print.printed_at|date:"M j, Y" }}</p>
+                    <p class="mt-0.5 text-sm font-medium text-gray-700 dark:text-gray-300">{{ print.total_grams_used|floatformat:1 }}g</p>
+                </div>
+            </a>
+        </li>
+        {% endfor %}
+    </ul>
+    {% else %}
+    <div class="px-5 py-10 text-center">
+        <p class="text-sm text-gray-400 dark:text-gray-500">No confirmed prints yet.</p>
+        <a href="{% url 'log-print' %}"
+            class="mt-3 inline-flex items-center rounded-md bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-700 transition-colors">
+            Log your first print
+        </a>
+    </div>
+    {% endif %}
 </div>
 
 <!-- Charts -->
@@ -99,97 +143,48 @@
     </div>
 </div>
 
-<div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+<div class="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
 
     <!-- Low stock warnings -->
-    <div class="lg:col-span-1">
-        <div class="bg-white rounded-xl shadow-sm border border-gray-200 dark:bg-gray-800 dark:border-gray-700">
-            <div class="flex items-center justify-between px-5 py-4 border-b border-gray-100 dark:border-gray-700">
-                <h2 class="text-sm font-semibold text-gray-700 dark:text-gray-300">Low Stock</h2>
-                <a href="{% url 'spool-list' %}?low_stock=1" class="text-xs text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 dark:hover:text-indigo-300">View all →</a>
-            </div>
-            {% if low_stock_spools %}
-            <ul class="divide-y divide-gray-100 dark:divide-gray-700">
-                {% for spool in low_stock_spools %}
-                <li class="flex items-center gap-3 px-5 py-3">
-                    <div class="w-5 h-5 rounded-full flex-shrink-0 ring-1 ring-gray-200 dark:ring-gray-700"
-                        style="background-color: {{ spool.color_hex }}"></div>
-                    <div class="min-w-0 flex-1">
-                        <p class="text-sm font-medium text-gray-900 truncate dark:text-gray-100">{{ spool.brand }} {{ spool.color_name }}</p>
-                        <p class="text-xs text-gray-400 dark:text-gray-500">{{ spool.material }}</p>
-                    </div>
-                    <span class="text-sm font-semibold text-amber-600 dark:text-amber-400">{{ spool.remaining_g|floatformat:0 }}g</span>
-                </li>
-                {% endfor %}
-            </ul>
-            {% else %}
-            <div class="px-5 py-8 text-center">
-                <p class="text-sm text-gray-400 dark:text-gray-500">All spools have plenty of filament.</p>
-            </div>
-            {% endif %}
+    <div class="bg-white rounded-xl shadow-sm border border-gray-200 dark:bg-gray-800 dark:border-gray-700">
+        <div class="flex items-center justify-between px-5 py-4 border-b border-gray-100 dark:border-gray-700">
+            <h2 class="text-sm font-semibold text-gray-700 dark:text-gray-300">Low Stock</h2>
+            <a href="{% url 'spool-list' %}?low_stock=1" class="text-xs text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 dark:hover:text-indigo-300">View all →</a>
         </div>
-
-        <!-- Queue widget -->
-        <div class="mt-4 bg-white rounded-xl shadow-sm border border-gray-200 p-5 dark:bg-gray-800 dark:border-gray-700">
-            <div class="flex items-center justify-between">
-                <div>
-                    <p class="text-sm font-semibold text-gray-700 dark:text-gray-300">Print Queue</p>
-                    <p class="mt-1 text-2xl font-bold text-gray-900 dark:text-gray-100">{{ queued_count }}
-                        <span class="text-sm font-normal text-gray-400 dark:text-gray-500">waiting</span>
-                    </p>
+        {% if low_stock_spools %}
+        <ul class="divide-y divide-gray-100 dark:divide-gray-700">
+            {% for spool in low_stock_spools %}
+            <li class="flex items-center gap-3 px-5 py-3">
+                <div class="w-5 h-5 rounded-full flex-shrink-0 ring-1 ring-gray-200 dark:ring-gray-700"
+                    style="background-color: {{ spool.color_hex }}"></div>
+                <div class="min-w-0 flex-1">
+                    <p class="text-sm font-medium text-gray-900 truncate dark:text-gray-100">{{ spool.brand }} {{ spool.color_name }}</p>
+                    <p class="text-xs text-gray-400 dark:text-gray-500">{{ spool.material }}</p>
                 </div>
-                <a href="{% url 'queue-list' %}"
-                    class="rounded-md bg-indigo-50 px-3 py-1.5 text-sm font-medium text-indigo-700 hover:bg-indigo-100 transition-colors dark:bg-indigo-950 dark:text-indigo-300 dark:hover:bg-indigo-900">
-                    View Queue
-                </a>
-            </div>
+                <span class="text-sm font-semibold text-amber-600 dark:text-amber-400">{{ spool.remaining_g|floatformat:0 }}g</span>
+            </li>
+            {% endfor %}
+        </ul>
+        {% else %}
+        <div class="px-5 py-8 text-center">
+            <p class="text-sm text-gray-400 dark:text-gray-500">All spools have plenty of filament.</p>
         </div>
+        {% endif %}
     </div>
 
-    <!-- Recent prints -->
-    <div class="lg:col-span-2">
-        <div class="bg-white rounded-xl shadow-sm border border-gray-200 dark:bg-gray-800 dark:border-gray-700">
-            <div class="flex items-center justify-between px-5 py-4 border-b border-gray-100 dark:border-gray-700">
-                <h2 class="text-sm font-semibold text-gray-700 dark:text-gray-300">Recent Prints</h2>
-                <a href="{% url 'print-history' %}" class="text-xs text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 dark:hover:text-indigo-300">Full history →</a>
+    <!-- Queue widget -->
+    <div class="bg-white rounded-xl shadow-sm border border-gray-200 p-5 dark:bg-gray-800 dark:border-gray-700">
+        <div class="flex items-center justify-between">
+            <div>
+                <p class="text-sm font-semibold text-gray-700 dark:text-gray-300">Print Queue</p>
+                <p class="mt-1 text-2xl font-bold text-gray-900 dark:text-gray-100">{{ queued_count }}
+                    <span class="text-sm font-normal text-gray-400 dark:text-gray-500">waiting</span>
+                </p>
             </div>
-            {% if recent_prints %}
-            <ul class="divide-y divide-gray-100 dark:divide-gray-700">
-                {% for print in recent_prints %}
-                <li>
-                    <a href="{% url 'print-history' %}?edit={{ print.pk }}"
-                       title="Edit spools for this print"
-                       class="flex items-start justify-between gap-3 px-5 py-3 hover:bg-gray-50 transition-colors dark:hover:bg-gray-700">
-                        <div class="min-w-0">
-                            <p class="text-sm font-medium text-gray-900 truncate dark:text-gray-100">{{ print.name }}</p>
-                            <div class="mt-1 flex flex-wrap gap-1">
-                                {% for ps in print.spools_used.all %}
-                                {% if ps.spool %}
-                                <span class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-400">
-                                    <span class="w-2 h-2 rounded-full inline-block" style="background-color: {{ ps.spool.color_hex }}"></span>
-                                    {{ ps.spool.brand }} {{ ps.spool.color_name }}
-                                </span>
-                                {% endif %}
-                                {% endfor %}
-                            </div>
-                        </div>
-                        <div class="text-right flex-shrink-0">
-                            <p class="text-xs text-gray-400 dark:text-gray-500">{{ print.printed_at|date:"M j, Y" }}</p>
-                            <p class="mt-0.5 text-sm font-medium text-gray-700 dark:text-gray-300">{{ print.total_grams_used|floatformat:1 }}g</p>
-                        </div>
-                    </a>
-                </li>
-                {% endfor %}
-            </ul>
-            {% else %}
-            <div class="px-5 py-10 text-center">
-                <p class="text-sm text-gray-400 dark:text-gray-500">No confirmed prints yet.</p>
-                <a href="{% url 'log-print' %}"
-                    class="mt-3 inline-flex items-center rounded-md bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-700 transition-colors">
-                    Log your first print
-                </a>
-            </div>
-            {% endif %}
+            <a href="{% url 'queue-list' %}"
+                class="rounded-md bg-indigo-50 px-3 py-1.5 text-sm font-medium text-indigo-700 hover:bg-indigo-100 transition-colors dark:bg-indigo-950 dark:text-indigo-300 dark:hover:bg-indigo-900">
+                View Queue
+            </a>
         </div>
     </div>
 </div>
