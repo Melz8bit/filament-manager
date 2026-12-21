@@ -18,7 +18,9 @@
     (function () {
         // Chrome bakes start_url (/?app=N) into the app when it's installed, so the
         // number in the launch URL is the version this phone actually has.
-        if (!/Android/i.test(navigator.userAgent) || !matchMedia("(display-mode: standalone)").matches) return;
+        // An app installed without the manifest (before pages linked it) is minimal-ui.
+        const isApp = matchMedia("(display-mode: standalone), (display-mode: minimal-ui)").matches;
+        if (!isApp || !/Android/i.test(navigator.userAgent)) return;
         try {
             const bar = document.getElementById("app-update-bar");
             const launched = new URLSearchParams(location.search).get("app");
