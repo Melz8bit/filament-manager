@@ -315,6 +315,8 @@
             {% endif %}
         </nav>
 
+        {% if user.is_authenticated %}{% include "tracker/partials/app_update_bar.html" %}{% endif %}
+
         <!-- Flash messages -->
         {% if messages %}
         <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 pt-4">

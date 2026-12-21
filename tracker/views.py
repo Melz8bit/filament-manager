@@ -239,7 +239,7 @@ def _fetch_makerworld_filaments(url):
     ]
 
 
-from .constants import LOW_STOCK_THRESHOLD_G, PRINT_NAME_MAX_LENGTH
+from .constants import APP_VERSION, LOW_STOCK_THRESHOLD_G, PRINT_NAME_MAX_LENGTH
 from .parsers import parse_3mf, parse_gcode, estimate_remaining_by_layer
 from .utils import parse_filament_product, is_filament_product, rank_spools_by_material_and_color, generate_spool_label_png
 
@@ -1073,11 +1073,16 @@ class QueueListView(LoginRequiredMixin, ListView):
 def web_manifest(request):
     """Lets Android install the site as an app and list it in the Share menu. Public
     (no login): browsers fetch it without cookies, and it holds nothing private."""
+    # Android has been reported to drop share targets whose action is a relative path.
+    # TLS ends at Cloudflare, so take the public scheme from its header: an http action
+    # on an https site would be rejected outright.
+    scheme = "https" if request.headers.get("X-Forwarded-Proto") == "https" else request.scheme
+    share_url = f"{scheme}://{request.get_host()}{reverse('queue-add')}"
     return JsonResponse({
         "id": "/",
         "name": "Filament Tracker",
         "short_name": "Filament",
-        "start_url": "/",
+        "start_url": f"/?app={APP_VERSION}",  # "id" keeps it the same app when this changes
         "scope": "/",
         "display": "standalone",
         "theme_color": "#4338ca",
@@ -1087,8 +1092,9 @@ def web_manifest(request):
             for size in (192, 512) for purpose in ("any", "maskable")
         ],
         "share_target": {
-            "action": reverse("queue-add"),
+            "action": share_url,
             "method": "GET",
+            "enctype": "application/x-www-form-urlencoded",
             "params": {"title": "title", "text": "text", "url": "url"},
         },
     }, content_type="application/manifest+json")

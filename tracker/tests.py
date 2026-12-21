@@ -1,4 +1,5 @@
 import ftplib
+import hashlib
 import json
 import os
 import zipfile
@@ -17,6 +18,7 @@ from PIL import Image
 
 from .auto_print import auto_create_print_log, auto_fail_print_log, reconcile_active_tray
 from .bambu_commands import _slot_label_to_ids, _to_bambu_color, _tray_info_idx_for_material
+from .constants import APP_VERSION
 from .bambu_ftp import _fetch_job_mapping, parse_job_mapping, stem_for_match
 from .bambu_status import (
     active_tray_label, extract_ams_trays, extract_status_fields, is_fresh_failure, is_fresh_print_start,
@@ -1816,15 +1818,32 @@ class ShareToQueueTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Content-Type"], "application/manifest+json")
         manifest = response.json()
-        self.assertEqual(manifest["share_target"]["action"], reverse("queue-add"))
+        self.assertEqual(manifest["share_target"]["action"], f'http://testserver{reverse("queue-add")}')
+        proxied = self.client.get(reverse("web-manifest"), HTTP_X_FORWARDED_PROTO="https").json()
+        self.assertEqual(proxied["share_target"]["action"], f'https://testserver{reverse("queue-add")}')
         self.assertEqual(manifest["share_target"]["method"], "GET")
         for icon in manifest["icons"]:
             path = finders.find(icon["src"].removeprefix("/static/"))
             with Image.open(path) as image:
                 self.assertEqual(f"{image.width}x{image.height}", icon["sizes"])
 
+    def test_app_version_is_bumped_when_the_manifest_changes(self):
+        """Installed apps only learn they're outdated from APP_VERSION. If this fails,
+        bump APP_VERSION and add the new fingerprint under that number."""
+        manifest = self.client.get(reverse("web-manifest")).json()
+        self.assertEqual(manifest.pop("start_url"), f"/?app={APP_VERSION}")
+        fingerprint = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()[:12]
+        self.assertEqual({APP_VERSION: fingerprint}, {1: "694e03b5d9e7"})
+
+    def test_update_bar_is_rendered_hidden_with_the_current_version(self):
+        html = self.client.get(reverse("dashboard")).content.decode()
+        self.assertRegex(html, rf'id="app-update-bar" class="hidden [^"]*" data-app-version="{APP_VERSION}"')
+
     def test_pages_link_to_the_manifest(self):
-        self.assertContains(self.client.get(reverse("queue-add")), f'rel="manifest" href="{reverse("web-manifest")}"')
+        link = f'rel="manifest" href="{reverse("web-manifest")}"'
+        self.assertContains(self.client.get(reverse("queue-add")), link)
+        self.client.logout()
+        self.assertContains(self.client.get(reverse("login")), link)  # standalone page, not base.html
 
     def test_link_inside_shared_text(self):
         context = self._share(text=f"Check out this model: {self.MODEL}. Enjoy!").context
