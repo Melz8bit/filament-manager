@@ -7,7 +7,9 @@ failure mode here returns None rather than raising, so a flaky fetch never takes
 down the persistent listener connection it's called from.
 """
 import ftplib
+import json
 import logging
+import re
 import ssl
 from io import BytesIO
 
@@ -45,9 +47,40 @@ def stem_for_match(gcode_file):
     return name
 
 
+def parse_job_mapping(raw):
+    """The filament -> tray mapping from a job's .bbl sidecar (JSON the printer writes
+    next to the gcode when a job is sent): a list indexed by the slicer's 0-based
+    filament index holding global tray indexes, -1 for unused filaments. Confirmed
+    against real P1S jobs, e.g. "ams mapping": [-1, 0, 3, 1]. None if unusable."""
+    try:
+        job = json.loads(raw)
+        if job.get("use ams") is False:
+            return None
+        mapping = job.get("ams mapping")
+        return [int(x) for x in mapping] if mapping else None
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def _fetch_job_mapping(ftp, printer, stem, gcode_name):
+    """Best-effort: a missing sidecar must not lose the print file itself."""
+    plate = re.search(r"_plate_(\d+)\.gcode$", gcode_name)
+    if not plate:
+        return None
+    name = f"{plate.group(1)}_{stem}.gcode.bbl"
+    buf = BytesIO()
+    try:
+        ftp.retrbinary(f"RETR {name}", buf.write)
+    except ftplib.all_errors as exc:
+        logger.warning("Printer %s: couldn't read job file %r (%s)", printer.name, name, exc)
+        return None
+    return parse_job_mapping(buf.getvalue())
+
+
 def fetch_print_file(printer, gcode_file, timeout=10):
-    """Returns (filename, bytes) for the real cache/ file matching gcode_file's
-    stem, or None if nothing matched or the fetch failed for any reason."""
+    """Returns (filename, bytes, ams_mapping) for the real cache/ file matching
+    gcode_file's stem, or None if nothing matched or the fetch failed for any reason.
+    ams_mapping is None when the printer's job file is missing (parse_job_mapping)."""
     stem = stem_for_match(gcode_file)
     if not stem:
         return None
@@ -76,7 +109,7 @@ def fetch_print_file(printer, gcode_file, timeout=10):
         chosen = candidates[0]
         buf = BytesIO()
         ftp.retrbinary(f"RETR {chosen}", buf.write)
-        return chosen, buf.getvalue()
+        return chosen, buf.getvalue(), _fetch_job_mapping(ftp, printer, stem, chosen)
     except Exception:
         logger.exception("Printer %s: FTPS fetch failed for %r", printer.name, gcode_file)
         return None

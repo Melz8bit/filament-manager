@@ -1,3 +1,4 @@
+import ftplib
 import json
 import os
 import zipfile
@@ -14,7 +15,7 @@ from django.utils import timezone
 
 from .auto_print import auto_create_print_log, auto_fail_print_log, reconcile_active_tray
 from .bambu_commands import _slot_label_to_ids, _to_bambu_color, _tray_info_idx_for_material
-from .bambu_ftp import stem_for_match
+from .bambu_ftp import _fetch_job_mapping, parse_job_mapping, stem_for_match
 from .bambu_status import (
     active_tray_label, extract_ams_trays, extract_status_fields, is_fresh_failure, is_fresh_print_start,
 )
@@ -1033,13 +1034,13 @@ class ParseGcodeTests(TestCase):
         slots = parse_gcode(BytesIO(gcode))
         # Slot index 1 (0g) is correctly excluded, not returned as a zero-gram entry
         self.assertEqual(len(slots), 2)
-        by_slot = {s["ams_slot"]: s for s in slots}
-        self.assertEqual(by_slot["Slot 1"]["grams"], 10.5)
-        self.assertEqual(by_slot["Slot 1"]["hex"], "#FF0000")
-        self.assertEqual(by_slot["Slot 1"]["material"], "PLA")
-        self.assertEqual(by_slot["Slot 3"]["grams"], 20.25)
-        self.assertEqual(by_slot["Slot 3"]["material"], "ABS")
-        self.assertNotIn("Slot 2", by_slot)
+        by_index = {s["filament_index"]: s for s in slots}
+        self.assertEqual(by_index[0]["grams"], 10.5)
+        self.assertEqual(by_index[0]["hex"], "#FF0000")
+        self.assertEqual(by_index[0]["material"], "PLA")
+        self.assertEqual(by_index[2]["grams"], 20.25)
+        self.assertEqual(by_index[2]["material"], "ABS")
+        self.assertNotIn(1, by_index)
 
     def test_single_color_header_falls_back_to_total_filament_weight(self):
         """Regression: single-color Bambu Studio output never emits the per-slot
@@ -1058,7 +1059,7 @@ class ParseGcodeTests(TestCase):
         self.assertEqual(slots[0]["grams"], 3.57)
         self.assertEqual(slots[0]["hex"], "#F7D959")
         self.assertEqual(slots[0]["material"], "PLA")
-        self.assertEqual(slots[0]["ams_slot"], "Slot 1")
+        self.assertEqual(slots[0]["filament_index"], 0)
 
     def test_multi_slot_line_takes_priority_over_total_weight_fallback(self):
         """If both lines somehow appear, the real per-slot breakdown should win —
@@ -1146,7 +1147,7 @@ class AutoCreatePrintLogTests(TestCase):
         self.assertEqual(PrintLog.objects.count(), 0)
 
     def test_creates_pending_print_log_with_parsed_slots(self):
-        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("Widget_plate_1.gcode", self.single_color_gcode)):
+        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("Widget_plate_1.gcode", self.single_color_gcode, None)):
             print_log = auto_create_print_log(self.printer, "Widget.gcode.3mf", "Widget")
         self.assertIsNotNone(print_log)
         self.assertEqual(print_log.status, "pending_assignment")
@@ -1158,7 +1159,7 @@ class AutoCreatePrintLogTests(TestCase):
     def test_slot_mapped_spool_is_assigned(self):
         yellow_spool = _make_spool(brand="Bambu Lab", color_name="Yellow", color_hex="#F7D34D")
         PrinterSlotAssignment.objects.create(printer=self.printer, slot="Slot 1", spool=yellow_spool)
-        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("Widget_plate_1.gcode", self.single_color_gcode)):
+        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("Widget_plate_1.gcode", self.single_color_gcode, None)):
             print_log = auto_create_print_log(self.printer, "Widget.gcode.3mf", "Widget")
         ps = print_log.spools_used.get()
         self.assertEqual(ps.spool_id, yellow_spool.pk)
@@ -1169,7 +1170,7 @@ class AutoCreatePrintLogTests(TestCase):
         from before the spool was swapped) — the slot mapping wins regardless."""
         green_spool = _make_spool(brand="Bambu Lab", color_name="Green", color_hex="#00AE42")
         PrinterSlotAssignment.objects.create(printer=self.printer, slot="Slot 1", spool=green_spool)
-        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("Widget_plate_1.gcode", self.single_color_gcode)):
+        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("Widget_plate_1.gcode", self.single_color_gcode, None)):
             print_log = auto_create_print_log(self.printer, "Widget.gcode.3mf", "Widget")
         ps = print_log.spools_used.get()
         self.assertEqual(ps.spool_id, green_spool.pk)
@@ -1177,21 +1178,21 @@ class AutoCreatePrintLogTests(TestCase):
     def test_fully_mapped_print_is_auto_confirmed_and_deducts_inventory(self):
         spool = _make_spool(color_name="Yellow", color_hex="#F7D34D", remaining_g=500)
         PrinterSlotAssignment.objects.create(printer=self.printer, slot="Slot 1", spool=spool)
-        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("Widget_plate_1.gcode", self.single_color_gcode)):
+        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("Widget_plate_1.gcode", self.single_color_gcode, None)):
             print_log = auto_create_print_log(self.printer, "Widget.gcode.3mf", "Widget")
         self.assertEqual(print_log.status, "confirmed")
         spool.refresh_from_db()
         self.assertAlmostEqual(spool.remaining_g, 500 - 3.57, places=2)
 
     def test_unmapped_slot_stays_pending_and_deducts_nothing(self):
-        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("Widget_plate_1.gcode", self.single_color_gcode)):
+        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("Widget_plate_1.gcode", self.single_color_gcode, None)):
             print_log = auto_create_print_log(self.printer, "Widget.gcode.3mf", "Widget")
         self.assertEqual(print_log.status, "pending_assignment")
 
     def test_mapped_spool_without_enough_filament_stays_pending_and_deducts_nothing(self):
         spool = _make_spool(color_name="Yellow", color_hex="#F7D34D", remaining_g=2)
         PrinterSlotAssignment.objects.create(printer=self.printer, slot="Slot 1", spool=spool)
-        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("Widget_plate_1.gcode", self.single_color_gcode)):
+        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("Widget_plate_1.gcode", self.single_color_gcode, None)):
             print_log = auto_create_print_log(self.printer, "Widget.gcode.3mf", "Widget")
         self.assertEqual(print_log.status, "pending_assignment")
         self.assertEqual(print_log.spools_used.get().spool_id, spool.pk)  # still pre-filled
@@ -1436,7 +1437,7 @@ class ReconcileActiveTrayTests(TestCase):
         self.gcode = b"; total filament weight [g] : 10.00\n; filament_colour = #000000\n; filament_type = PLA\n"
 
     def _create(self):
-        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("W_plate_1.gcode", self.gcode)):
+        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("W_plate_1.gcode", self.gcode, None)):
             return auto_create_print_log(self.printer, "W.gcode.3mf", "W")
 
     def _remaining(self, spool):
@@ -1510,7 +1511,7 @@ class AmsBackupSpoolTests(TestCase):
         return spool
 
     def _create(self):
-        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("W_plate_1.gcode", self.gcode)):
+        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("W_plate_1.gcode", self.gcode, None)):
             return auto_create_print_log(self.printer, "W.gcode.3mf", "W")
 
     def _rows(self, print_log):
@@ -1591,7 +1592,7 @@ class NoBackupGoesToDashboardTests(TestCase):
 
     def _create(self, slot_spool):
         PrinterSlotAssignment.objects.create(printer=self.printer, slot="Slot 1", spool=slot_spool)
-        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("W_plate_1.gcode", self.gcode)):
+        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("W_plate_1.gcode", self.gcode, None)):
             return auto_create_print_log(self.printer, "W.gcode.3mf", "Overflow Widget")
 
     def test_short_spool_is_preselected_and_flagged_on_the_assignment_screen(self):
@@ -1670,6 +1671,94 @@ class AutoCreateSetsPrinterTests(TestCase):
             name="A1 Mini", ip_address="192.168.1.205", access_code="test-access-code-7",
             serial_number="TEST-SERIAL-LINK",
         )
-        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("W_plate_1.gcode", _FOUR_LAYER_GCODE)):
+        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("W_plate_1.gcode", _FOUR_LAYER_GCODE, None)):
             print_log = auto_create_print_log(printer, "W.gcode.3mf", "W")
         self.assertEqual(print_log.printer_id, printer.pk)
+
+
+# Header of a real multi-color P1S job (print #298, 2026-12-20) that was never
+# auto-logged: weights are comma-separated and list only the filaments used, colors
+# and types are semicolon-separated and list every filament in the project.
+_MULTI_COLOR_GCODE = (
+    "; total filament weight [g] : 0.98,59.43,2.77\n"
+    "; filament: 2,3,4\n"
+    "; filament_colour = #FFFFFF;#000000;#C12E1F;#F4EE2A\n"
+    "; filament_colour_type = 1;1;1;1\n"
+    "; filament_type = PLA;PLA;PLA;PLA\n"
+).encode()
+
+
+class MultiColorPrinterFileTests(TestCase):
+    def setUp(self):
+        self.printer = Printer.objects.create(
+            name="P1S", ip_address="192.168.1.210", access_code="test-access-code-12",
+            serial_number="TEST-SERIAL-MULTI",
+        )
+        # Loaded in a different order than the slicer numbers them, as on the real P1S.
+        self.spools = {}
+        for slot, name, color in (
+            ("Slot 1", "Black", "#000000"), ("Slot 2", "Yellow", "#FFFF14"),
+            ("Slot 3", "White", "#FFFFFF"), ("Slot 4", "Red", "#FF0000"),
+        ):
+            self.spools[name] = _make_spool(color_name=name, color_hex=color, remaining_g=500)
+            PrinterSlotAssignment.objects.create(printer=self.printer, slot=slot, spool=self.spools[name])
+
+    def _create(self, mapping, gcode=_MULTI_COLOR_GCODE):
+        with mock.patch("tracker.auto_print.fetch_print_file", return_value=("M_plate_2.gcode", gcode, mapping)):
+            return auto_create_print_log(self.printer, "M.gcode.3mf", "M")
+
+    def _charged(self, print_log):
+        return {ps.spool.color_name if ps.spool else None: ps.grams_used for ps in print_log.spools_used.select_related("spool")}
+
+    def test_parses_real_header(self):
+        slots = parse_gcode(BytesIO(_MULTI_COLOR_GCODE))
+        self.assertEqual(
+            [(s["filament_index"], s["hex"], s["material"], s["grams"]) for s in slots],
+            [(1, "#000000", "PLA", 0.98), (2, "#C12E1F", "PLA", 59.43), (3, "#F4EE2A", "PLA", 2.77)],
+        )
+
+    def test_job_mapping_decides_which_spools_are_charged(self):
+        print_log = self._create([-1, 0, 3, 1])
+        self.assertEqual(print_log.status, "confirmed")
+        self.assertEqual(self._charged(print_log), {"Black": 0.98, "Red": 59.43, "Yellow": 2.77})
+        self.spools["Red"].refresh_from_db()
+        self.assertAlmostEqual(self.spools["Red"].remaining_g, 440.57)
+        self.spools["White"].refresh_from_db()
+        self.assertEqual(self.spools["White"].remaining_g, 500)
+
+    def test_multi_color_without_a_mapping_waits_instead_of_guessing(self):
+        print_log = self._create(None)
+        self.assertEqual(print_log.status, "pending_assignment")
+        self.assertEqual(set(self._charged(print_log)), {None})
+        for spool in self.spools.values():
+            spool.refresh_from_db()
+            self.assertEqual(spool.remaining_g, 500)
+
+    def test_used_filament_marked_unmapped_waits(self):
+        self.assertEqual(self._create([-1, 0, -1, 1]).status, "pending_assignment")
+
+    def test_single_filament_uses_the_mapping(self):
+        gcode = b"; total filament weight [g] : 5\n; filament: 1\n; filament_colour = #FFFFFF\n; filament_type = PLA\n"
+        self.assertEqual(self._charged(self._create([2], gcode)), {"White": 5})
+
+    def test_parse_job_mapping(self):
+        self.assertEqual(parse_job_mapping(b'{"use ams": true, "ams mapping": [-1, 0, 3, 1]}'), [-1, 0, 3, 1])
+        for unusable in (b"not json", b"{}", b"[]", b'{"use ams": false, "ams mapping": [0]}', b'{"ams mapping": ["x"]}'):
+            self.assertIsNone(parse_job_mapping(unusable))
+
+    def test_job_file_name_and_missing_file(self):
+        ftp = mock.Mock()
+        ftp.retrbinary.side_effect = lambda cmd, write: write(b'{"ams mapping": [2]}')
+        self.assertEqual(_fetch_job_mapping(ftp, self.printer, "Foo_plate_2", "Foo_plate_2_plate_2.gcode"), [2])
+        self.assertEqual(ftp.retrbinary.call_args[0][0], "RETR 2_Foo_plate_2.gcode.bbl")
+        ftp.retrbinary.side_effect = ftplib.error_perm("550 not found")
+        self.assertIsNone(_fetch_job_mapping(ftp, self.printer, "Foo", "Foo_plate_1.gcode"))
+
+    def test_remaining_estimate_with_an_unused_filament_of_the_same_color(self):
+        gcode = (
+            "; filament_colour = #000000;#000000\n; filament_type = PLA;PLA\nM83\nT0\n"
+            + "; CHANGE_LAYER\nG1 X1 E10\n" * 4
+        ).encode()
+        remaining, total = estimate_remaining_by_layer(BytesIO(gcode), "gcode", 2)
+        self.assertEqual(total, 4)
+        self.assertAlmostEqual(remaining[("#000000", "PLA")], 0.75)

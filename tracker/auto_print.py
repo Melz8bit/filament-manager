@@ -14,6 +14,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from .bambu_ftp import fetch_print_file
+from .bambu_status import tray_index_label
 from .constants import PRINT_NAME_MAX_LENGTH
 from .models import PrintLog, PrintSpool
 from .parsers import estimate_remaining_by_layer, parse_gcode
@@ -27,7 +28,7 @@ def auto_create_print_log(printer, gcode_file, subtask_name):
     fetched = fetch_print_file(printer, gcode_file)
     if fetched is None:
         return None
-    filename, data = fetched
+    filename, data, ams_mapping = fetched
 
     slots = parse_gcode(BytesIO(data))
     if not slots:
@@ -48,14 +49,14 @@ def auto_create_print_log(printer, gcode_file, subtask_name):
             printer=printer,
         )
         planned = []
-        for slot in slots:
+        for slot, label in zip(slots, _slot_labels(printer, slots, ams_mapping)):
             ps = PrintSpool.objects.create(
                 print_log=print_log,
                 grams_used=slot["grams"],
                 slicer_hex=slot["hex"],
                 slicer_material=slot["material"],
             )
-            planned.append((ps, slot.get("ams_slot")))
+            planned.append((ps, label))
         _settle(print_log, printer, planned)
 
     logger.info(
@@ -108,6 +109,26 @@ def reconcile_active_tray(print_log_id, tray_label):
         print_log.pk, print_log.name, tray_label, target, print_log.status,
     )
     return True
+
+
+def _slot_labels(printer, slots, ams_mapping):
+    """The physical slot label each parsed filament is fed from, per the printer's own
+    job mapping. The slicer's filament number alone doesn't say: a file's filaments
+    2,3,4 can be fed from Slots 1,4,2. Without a mapping, a single-filament print
+    falls back to its filament number (reconcile_active_tray corrects it at layer 1);
+    a multi-filament one gets None throughout, so it waits on the dashboard rather
+    than deducting from the wrong spools."""
+    if not ams_mapping:
+        return [tray_index_label(slots[0]["filament_index"])] if len(slots) == 1 else [None] * len(slots)
+    multi_unit = any(t.get("slot", "").startswith("AMS ") for t in printer.ams_trays or [])
+    labels = []
+    for slot in slots:
+        index = slot["filament_index"]
+        if len(slots) == 1 and len(ams_mapping) == 1:
+            index = 0
+        tray = ams_mapping[index] if index < len(ams_mapping) else -1
+        labels.append(tray_index_label(tray, multi_unit))
+    return labels
 
 
 def _slot_assignments(printer):

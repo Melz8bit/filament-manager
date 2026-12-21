@@ -90,12 +90,17 @@ def active_tray_label(merged):
         tray_now = int(ams.get("tray_now"))
     except (TypeError, ValueError):
         return None
-    if tray_now == EXTERNAL_TRAY_ID:
+    return tray_index_label(tray_now, multi_unit=len(ams.get("ams", [])) > 1)
+
+
+def tray_index_label(index, multi_unit=False):
+    """Slot label for a global tray index (see active_tray_label), or None."""
+    if index == EXTERNAL_TRAY_ID:
         return "External"
-    if tray_now < 0 or tray_now >= NO_TRAY_ID:
+    if index < 0 or index >= NO_TRAY_ID:
         return None
-    unit, tray = divmod(tray_now, 4)
-    if len(ams.get("ams", [])) > 1:
+    unit, tray = divmod(index, 4)
+    if multi_unit:
         return f"AMS {unit + 1} · Slot {tray + 1}"
     return f"Slot {tray + 1}"
 

@@ -6,12 +6,37 @@ _E_VALUE_RE = re.compile(r"E(-?\d*\.?\d+)")
 _TOOL_CHANGE_RE = re.compile(r"^T(\d+)")
 
 
+def _split_list(line):
+    """Values of a "; key = a;b;c" gcode header line. Bambu separates per-filament
+    settings (colour, type) with ";" but weights with ","; accept either."""
+    return [x.strip() for x in re.split(r"[;,]", line.split("=", 1)[1])]
+
+
+def _grams_from_totals(totals, filament_ids):
+    """Per-filament grams, keyed by 0-based filament index, from the header lines
+    "; total filament weight [g] : 0.98,59.43" and "; filament: 2,3" (1-based ids of
+    the filaments this plate uses). Confirmed against real single- and multi-color
+    P1S files, neither of which has a per-slot "filament used [g]" line."""
+    try:
+        grams = [float(x) for x in totals.split(",")]
+    except ValueError:
+        return {}
+    try:
+        indexes = [int(x) - 1 for x in filament_ids.split(",")]
+    except ValueError:
+        indexes = []
+    if len(indexes) != len(grams):
+        indexes = range(len(grams))
+    return dict(zip(indexes, grams))
+
+
 def parse_gcode(file_obj):
     lines = file_obj.read().decode("utf-8", errors="ignore").splitlines()
 
     hex_list = []
     material_list = []
     grams_by_slot = {}  # slot index -> cumulative grams across all plates
+    totals = filament_ids = ""
 
     for line in lines:
         line = line.strip()
@@ -23,18 +48,17 @@ def parse_gcode(file_obj):
                     grams_by_slot[i] = grams_by_slot.get(i, 0.0) + float(g)
                 except ValueError:
                     pass
-        elif line.startswith("; total filament weight [g]") and not grams_by_slot:
-            # Single-color prints never emit the per-slot "filament used [g]" line at
-            # all (confirmed against a real single-color A1 Mini print) — only this
-            # colon-separated total. With exactly one material, all of it is slot 0.
-            try:
-                grams_by_slot[0] = float(line.split(":")[1].strip())
-            except (IndexError, ValueError):
-                pass
-        elif line.startswith("; filament_colour") and not hex_list:
-            hex_list = [x.strip() for x in line.split("=")[1].split(",")]
-        elif line.startswith("; filament_type") and not material_list:
-            material_list = [x.strip() for x in line.split("=")[1].split(",")]
+        elif line.startswith("; total filament weight [g]") and not totals:
+            totals = line.partition(":")[2].strip()
+        elif line.startswith("; filament:") and not filament_ids:
+            filament_ids = line.partition(":")[2].strip()
+        elif line.startswith("; filament_colour =") and not hex_list:
+            hex_list = _split_list(line)
+        elif line.startswith("; filament_type =") and not material_list:
+            material_list = _split_list(line)
+
+    if not grams_by_slot:
+        grams_by_slot = _grams_from_totals(totals, filament_ids)
 
     results = []
     for i, (hex_val, material) in enumerate(zip(hex_list, material_list)):
@@ -44,12 +68,9 @@ def parse_gcode(file_obj):
         if not hex_val.startswith("#"):
             hex_val = "#" + hex_val
         hex_val = hex_val[:7]  # drop alpha channel if present (RRGGBBAA -> RRGGBB)
-        # Slot index i is the same 0-indexed AMS tray/tool index Bambu's local API
-        # reports (confirmed empirically) — "Slot {i+1}" matches PrinterSlotAssignment's
-        # 1-indexed labels exactly, letting Stage 2 auto-assign by the real slot used
-        # rather than guessing from color. Additive field; existing callers that only
-        # read grams/hex/material are unaffected.
-        results.append({"grams": grams, "hex": hex_val, "material": material, "ams_slot": f"Slot {i + 1}"})
+        # i is the slicer's filament index, NOT the physical AMS tray: the printer maps
+        # one to the other when the job is sent (see auto_print._slot_labels).
+        results.append({"grams": grams, "hex": hex_val, "material": material, "filament_index": i})
 
     return results
 
@@ -114,10 +135,10 @@ def _ordered_filaments_gcode_header(lines):
     hex_list, material_list = [], []
     for line in lines:
         line = line.strip()
-        if line.startswith("; filament_colour") and not hex_list:
-            hex_list = [x.strip() for x in line.split("=")[1].split(",")]
-        elif line.startswith("; filament_type") and not material_list:
-            material_list = [x.strip() for x in line.split("=")[1].split(",")]
+        if line.startswith("; filament_colour =") and not hex_list:
+            hex_list = _split_list(line)
+        elif line.startswith("; filament_type =") and not material_list:
+            material_list = _split_list(line)
         if hex_list and material_list:
             break
     ordered = []
@@ -217,12 +238,15 @@ def estimate_remaining_by_layer(file_obj, source, failed_layer):
     if snapshot is None:
         return None, total_layers
 
-    remaining_by_key = {}
+    # Two filaments can share a color + material (one often unused), so add them up
+    # per key rather than letting the last one overwrite the others.
+    totals_by_key = {}
     for i, key in enumerate(ordered):
-        total = cumulative[i]
-        if total <= 0:
-            remaining_by_key[key] = 0.0
-        else:
-            remaining_by_key[key] = max(0.0, min(1.0, 1 - (snapshot[i] / total)))
+        printed, total = totals_by_key.get(key, (0.0, 0.0))
+        totals_by_key[key] = (printed + snapshot[i], total + cumulative[i])
+    remaining_by_key = {
+        key: max(0.0, min(1.0, 1 - printed / total)) if total > 0 else 0.0
+        for key, (printed, total) in totals_by_key.items()
+    }
 
     return remaining_by_key, total_layers
