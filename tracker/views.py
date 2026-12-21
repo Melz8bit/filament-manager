@@ -1100,6 +1100,12 @@ def web_manifest(request):
     }, content_type="application/manifest+json")
 
 
+def install_app(request):
+    """Install button plus on-device checks. Public like the manifest, so installing
+    doesn't depend on signing in first."""
+    return render(request, "tracker/install.html")
+
+
 def _parse_share(title, text, url):
     """(link, name) from what Android's Share menu sends. Most apps put the link
     inside the text ("Check out this model https://...") and leave url empty."""

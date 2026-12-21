@@ -6,8 +6,8 @@
             <summary class="cursor-pointer font-medium">A new version of the app is available. Tap to see how to update.</summary>
             <ol class="mt-2 list-decimal pl-5 space-y-1">
                 <li>Uninstall Filament Tracker in your phone's <strong>Settings → Apps</strong>. Your spools and prints are kept.</li>
-                <li>Open <strong>{{ request.get_host }}</strong> in Chrome and sign in.</li>
-                <li>Tap <strong>⋮ → Add to Home screen → Install</strong>.</li>
+                <li>In Chrome, open <strong>{{ request.get_host }}{% url 'install-app' %}</strong></li>
+                <li>Tap <strong>Install app</strong>.</li>
             </ol>
             <p class="mt-2 text-xs text-amber-700 dark:text-amber-400">Or leave it: Chrome usually updates the app by itself within a few days.</p>
         </details>

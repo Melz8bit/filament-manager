@@ -1839,6 +1839,12 @@ class ShareToQueueTests(TestCase):
         html = self.client.get(reverse("dashboard")).content.decode()
         self.assertRegex(html, rf'id="app-update-bar" class="hidden [^"]*" data-app-version="{APP_VERSION}"')
 
+    def test_install_page_is_public_and_links_the_manifest(self):
+        self.client.logout()
+        response = self.client.get(reverse("install-app"))
+        self.assertContains(response, f'rel="manifest" href="{reverse("web-manifest")}"')
+        self.assertContains(response, "beforeinstallprompt")
+
     def test_pages_link_to_the_manifest(self):
         link = f'rel="manifest" href="{reverse("web-manifest")}"'
         self.assertContains(self.client.get(reverse("queue-add")), link)
