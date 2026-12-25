@@ -154,7 +154,10 @@ class PrinterConnection:
             return
         try:
             print_log = (
-                PrintLog.objects.filter(printer_id=self.printer_id, status__in=["pending_assignment", "confirmed"])
+                PrintLog.objects.filter(
+                    printer_id=self.printer_id, auto_logged=True,
+                    status__in=["pending_assignment", "confirmed"],
+                )
                 .order_by("-printed_at")
                 .first()
             )

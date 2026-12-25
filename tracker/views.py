@@ -521,6 +521,7 @@ def dashboard(request):
     )
     recent_prints = (
         PrintLog.objects.filter(status="confirmed")
+        .select_related("printer")
         .prefetch_related("spools_used__spool")
         .order_by("-printed_at")[:5]
     )
@@ -911,25 +912,36 @@ def _validate_upload(uploaded_file):
         return None, "Unsupported file type. Upload a .3mf or .gcode file."
 
 
+def _printer_picker_context(selected=None):
+    """Context for the optional "Printer" picker on Log a Print / Manual Entry."""
+    return {"printers": Printer.objects.order_by("name"), "selected_printer_id": selected}
+
+
+def _printer_from_post(request):
+    raw = request.POST.get("printer", "").strip()
+    return Printer.objects.filter(pk=raw).first() if raw.isdigit() else None
+
+
 class LogPrintView(LoginRequiredMixin, View):
     def get(self, request):
-        return render(request, "tracker/log_print.html")
+        return render(request, "tracker/log_print.html", _printer_picker_context())
 
     def post(self, request):
         uploaded_file = request.FILES.get("source_file")
         source_url = request.POST.get("source_url", "").strip()
         name = request.POST.get("name", "").strip()
+        printer = _printer_from_post(request)
 
         if uploaded_file:
             source, error = _validate_upload(uploaded_file)
             if error:
                 messages.error(request, error)
-                return render(request, "tracker/log_print.html")
+                return render(request, "tracker/log_print.html", _printer_picker_context(request.POST.get("printer")))
 
             slots = parse_3mf(uploaded_file) if source == "threemf" else parse_gcode(uploaded_file)
             if not slots:
                 messages.error(request, "No filament data found in that file.")
-                return render(request, "tracker/log_print.html")
+                return render(request, "tracker/log_print.html", _printer_picker_context(request.POST.get("printer")))
 
             print_log = PrintLog.objects.create(
                 name=(name or uploaded_file.name)[:PRINT_NAME_MAX_LENGTH],
@@ -937,6 +949,7 @@ class LogPrintView(LoginRequiredMixin, View):
                 source=source,
                 source_file=uploaded_file,
                 status="pending_assignment",
+                printer=printer,
             )
 
         elif source_url:
@@ -949,17 +962,21 @@ class LogPrintView(LoginRequiredMixin, View):
                     source="threemf",
                     source_url=source_url,
                     status="pending_assignment",
+                    printer=printer,
                 )
             else:
                 # Other sites — fetch title and hand off to manual entry
                 title = (name or _fetch_page_title(source_url) or "")[:PRINT_NAME_MAX_LENGTH]
                 messages.info(request, "Filament data isn't available for this URL — enter it manually below.")
-                qs = urlencode({"name": title, "source_url": source_url})
+                params = {"name": title, "source_url": source_url}
+                if printer:
+                    params["printer"] = printer.pk
+                qs = urlencode(params)
                 return redirect(reverse("manual-entry") + "?" + qs)
 
         else:
             messages.error(request, "Please upload a file or enter a URL.")
-            return render(request, "tracker/log_print.html")
+            return render(request, "tracker/log_print.html", _printer_picker_context(request.POST.get("printer")))
 
         for slot in slots:
             PrintSpool.objects.create(
@@ -1209,6 +1226,7 @@ class PrintHistoryView(LoginRequiredMixin, ListView):
     def get_queryset(self):
         qs = (
             PrintLog.objects.filter(status__in=["confirmed", "failed", "cancelled"])
+            .select_related("printer")
             .prefetch_related("spools_used__spool")
             .order_by("-printed_at")
         )
@@ -1228,6 +1246,7 @@ class PrintHistoryView(LoginRequiredMixin, ListView):
             Spool.objects.values_list("material", flat=True).distinct().order_by("material")
         )
         ctx["spools"] = Spool.objects.order_by("brand", "color_name")
+        ctx["printers"] = Printer.objects.order_by("name")
         ctx["f"] = self.request.GET
         # ?edit=<pk> (linked from the dashboard's Recent Prints) opens that print's
         # Edit Spools panel on load.
@@ -1420,6 +1439,19 @@ class PrintSpoolEditView(LoginRequiredMixin, View):
         return redirect("print-history")
 
 
+class PrintPrinterEditView(LoginRequiredMixin, View):
+    """Sets or corrects which printer ran a print from Print History. Doesn't touch
+    auto_logged, so a hand-picked printer never makes a manual print eligible for
+    auto-fail."""
+
+    def post(self, request, pk):
+        print_log = get_object_or_404(PrintLog, pk=pk)
+        print_log.printer = _printer_from_post(request)
+        print_log.save(update_fields=["printer", "updated_at"])
+        messages.success(request, "Printer updated.")
+        return redirect("print-history")
+
+
 class PrintDuplicateView(LoginRequiredMixin, View):
     """Re-print the same model: copies the source file and each slot's required
     color/material/grams into a new pending_assignment print, pre-selecting the
@@ -1566,6 +1598,7 @@ class ManualEntryView(LoginRequiredMixin, View):
             "now": timezone.now().strftime("%Y-%m-%d %H:%M"),
             "prefilled_name": request.GET.get("name", ""),
             "prefilled_url": request.GET.get("source_url", ""),
+            **_printer_picker_context(request.GET.get("printer")),
         })
 
     def post(self, request):
@@ -1581,6 +1614,7 @@ class ManualEntryView(LoginRequiredMixin, View):
                 "now": timezone.now().strftime("%Y-%m-%d %H:%M"),
                 "prefilled_name": name,
                 "prefilled_url": source_url,
+                **_printer_picker_context(request.POST.get("printer")),
             })
 
         slots = []
@@ -1598,6 +1632,7 @@ class ManualEntryView(LoginRequiredMixin, View):
                 "now": timezone.now().strftime("%Y-%m-%d %H:%M"),
                 "prefilled_name": name,
                 "prefilled_url": source_url,
+                **_printer_picker_context(request.POST.get("printer")),
             })
 
         try:
@@ -1612,6 +1647,7 @@ class ManualEntryView(LoginRequiredMixin, View):
             source="manual",
             source_url=source_url,
             status="pending_assignment",
+            printer=_printer_from_post(request),
         )
         for slot in slots:
             PrintSpool.objects.create(

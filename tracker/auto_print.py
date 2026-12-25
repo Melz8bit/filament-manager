@@ -47,6 +47,7 @@ def auto_create_print_log(printer, gcode_file, subtask_name):
             source_file=ContentFile(data, name=filename),
             status="pending_assignment",
             printer=printer,
+            auto_logged=True,
         )
         planned = []
         for slot, label in zip(slots, _slot_labels(printer, slots, ams_mapping)):

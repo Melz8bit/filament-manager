@@ -1,0 +1,16 @@
+{% if printers %}
+<div>
+    <label for="printer" class="block text-sm font-medium text-gray-700 dark:text-gray-300">
+        Printer <span class="font-normal text-gray-400 dark:text-gray-500">(optional)</span>
+    </label>
+    <div class="mt-1">
+        <select id="printer" name="printer"
+                class="block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm dark:border-gray-600 bg-white text-gray-900 dark:bg-gray-900 dark:text-gray-100">
+            <option value="">— Not recorded —</option>
+            {% for printer in printers %}
+            <option value="{{ printer.pk }}" {% if selected_printer_id|stringformat:"s" == printer.pk|stringformat:"s" %}selected{% endif %}>{{ printer.name }}</option>
+            {% endfor %}
+        </select>
+    </div>
+</div>
+{% endif %}

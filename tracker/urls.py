@@ -51,6 +51,7 @@ urlpatterns = [
     path("prints/<int:pk>/cancel/", views.PrintCancelView.as_view(), name="print-cancel"),
     path("prints/<int:pk>/unfail/", views.PrintUnfailView.as_view(), name="print-unfail"),
     path("prints/spool/<int:pk>/edit/", views.PrintSpoolEditView.as_view(), name="print-spool-edit"),
+    path("prints/<int:pk>/printer/", views.PrintPrinterEditView.as_view(), name="print-printer-edit"),
     path("prints/<int:pk>/duplicate/", views.PrintDuplicateView.as_view(), name="print-duplicate"),
     path("calculator/", views.calculator, name="calculator"),
     path("calculator/save/", views.PrintSaleCreateView.as_view(), name="sale-add"),

@@ -110,6 +110,7 @@
                     </td>
                     <td class="px-5 py-3 text-sm text-gray-500 whitespace-nowrap dark:text-gray-400">
                         {{ print.printed_at|date:"M j, Y" }}
+                        {% if print.printer %}<p class="text-xs text-gray-400 dark:text-gray-500">{{ print.printer.name }}</p>{% endif %}
                     </td>
                     <td class="px-5 py-3">
                         <div class="flex flex-wrap gap-1">
@@ -235,6 +236,7 @@
         {% endif %}
         <div class="mt-1.5 flex items-center gap-3 text-xs text-gray-500 dark:text-gray-400">
             <span>{{ print.printed_at|date:"M j, Y" }}</span>
+            {% if print.printer %}<span>{{ print.printer.name }}</span>{% endif %}
             {% if print.status == "failed" or print.status == "cancelled" %}
             <span>{{ print.grams_printed|floatformat:1 }}g <span class="text-gray-400 dark:text-gray-500">/ {{ print.total_grams_used|floatformat:1 }}g</span></span>
             {% else %}

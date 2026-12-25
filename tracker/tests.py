@@ -2,7 +2,7 @@ import ftplib
 import json
 import os
 import zipfile
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from io import BytesIO
 from unittest import mock
@@ -818,6 +818,11 @@ class BambuStatusParsingTests(TestCase):
         self.assertEqual(fields["gcode_state"], "IDLE")
         self.assertEqual(fields["ams_trays"], [])
         self.assertIsNone(fields["current_layer"])
+        self.assertIsNone(fields["remaining_minutes"])
+
+    def test_extract_status_fields_reads_remaining_minutes(self):
+        fields = extract_status_fields({"print": {"gcode_state": "RUNNING", "mc_remaining_time": 83}})
+        self.assertEqual(fields["remaining_minutes"], 83)
 
 
 class PrinterViewsTests(TestCase):
@@ -870,6 +875,25 @@ class PrinterViewsTests(TestCase):
         response = self.client.post(reverse("printer-delete", args=[self.printer.pk]))
         self.assertRedirects(response, reverse("printer-list"))
         self.assertFalse(Printer.objects.filter(pk=self.printer.pk).exists())
+
+    def test_active_print_shows_time_left_and_finish_time(self):
+        self.printer.remaining_minutes = 83
+        self.printer.last_seen_at = timezone.make_aware(datetime(2026, 12, 25, 13, 0))
+        self.printer.save()
+        html = self.client.get(reverse("printer-status-partial")).content.decode()
+        self.assertIn("1h 23m left", html)
+        self.assertIn("done around 2:23 PM", html)
+
+    def test_time_left_under_an_hour_shows_minutes_only(self):
+        self.printer.remaining_minutes = 45
+        self.assertEqual(self.printer.remaining_display, "45m")
+
+    def test_idle_printer_hides_time_left(self):
+        self.printer.gcode_state = "FINISH"
+        self.printer.remaining_minutes = 0
+        self.printer.save()
+        html = self.client.get(reverse("printer-status-partial")).content.decode()
+        self.assertNotIn(" left</span>", html)
 
     def test_offline_printer_shows_offline_badge(self):
         self.printer.is_connected = False
@@ -1371,11 +1395,18 @@ class ListenerAutoFailWiringTests(TestCase):
             self.printer.access_code, self.printer.serial_number,
         )
 
-    def _log(self, printer, status, minutes_ago):
+    def _log(self, printer, status, minutes_ago, auto_logged=True):
         return PrintLog.objects.create(
-            name="x", source="gcode", status=status, printer=printer,
+            name="x", source="gcode", status=status, printer=printer, auto_logged=auto_logged,
             printed_at=timezone.now() - timedelta(minutes=minutes_ago),
         )
+
+    def test_ignores_newer_print_given_this_printer_by_hand(self):
+        auto = self._log(self.printer, "confirmed", minutes_ago=30)
+        self._log(self.printer, "confirmed", minutes_ago=1, auto_logged=False)
+        with mock.patch("tracker.printer_listener.auto_fail_print_log") as mocked:
+            self.conn._handle_fresh_failure(17)
+        mocked.assert_called_once_with(auto, 17)
 
     def test_marks_newest_open_log_for_this_printer(self):
         self._log(self.printer, "pending_assignment", minutes_ago=120)
@@ -1674,6 +1705,7 @@ class AutoCreateSetsPrinterTests(TestCase):
         with mock.patch("tracker.auto_print.fetch_print_file", return_value=("W_plate_1.gcode", _FOUR_LAYER_GCODE, None)):
             print_log = auto_create_print_log(printer, "W.gcode.3mf", "W")
         self.assertEqual(print_log.printer_id, printer.pk)
+        self.assertTrue(print_log.auto_logged)
 
 
 # Header of a real multi-color P1S job (print #298, 2026-12-20) that was never
@@ -1790,3 +1822,80 @@ class LowStockMatchesInventoryTests(TestCase):
         _make_spool(remaining_g=22)
         _make_spool(remaining_g=800)
         self.assertEqual(self._low_stock(), set())
+
+
+class PrinterShownOnPrintsTests(TestCase):
+    def setUp(self):
+        self.client.force_login(User.objects.create_user(username="printer-shown", password="pw"))
+        printer = Printer.objects.create(
+            name="Test P1S", ip_address="192.168.1.204",
+            access_code="test-access-code-9", serial_number="TEST-SERIAL-SHOWN",
+        )
+        PrintLog.objects.create(name="With printer", printed_at=timezone.now(), source="gcode",
+                                status="confirmed", printer=printer)
+        PrintLog.objects.create(name="No printer", printed_at=timezone.now(), source="manual",
+                                status="confirmed")
+
+    def test_history_shows_printer_name(self):
+        html = self.client.get(reverse("print-history")).content.decode()
+        self.assertIn("Test P1S", html)
+        self.assertIn("No printer", html)
+
+    def test_dashboard_recent_prints_show_printer_name(self):
+        html = self.client.get(reverse("dashboard")).content.decode()
+        self.assertIn("· Test P1S", html)
+
+
+class PrinterPickerTests(TestCase):
+    """Prints logged by hand can record which printer ran them, without becoming
+    eligible for auto-fail (auto_logged stays False)."""
+
+    def setUp(self):
+        self.client.force_login(User.objects.create_user(username="picker", password="pw"))
+        self.printer = Printer.objects.create(
+            name="Picker A1", ip_address="192.168.1.205",
+            access_code="test-access-code-10", serial_number="TEST-SERIAL-PICKER",
+        )
+
+    def test_log_print_and_manual_entry_offer_picker(self):
+        for name in ("log-print", "manual-entry"):
+            html = self.client.get(reverse(name)).content.decode()
+            self.assertIn('name="printer"', html, name)
+            self.assertIn("Picker A1", html, name)
+
+    def test_manual_entry_saves_printer(self):
+        self.client.post(reverse("manual-entry"), {
+            "name": "Hand logged", "printed_at": "2026-12-25 10:00",
+            "grams_used": ["12"], "slicer_hex": ["#FF0000"], "printer": str(self.printer.pk),
+        })
+        log = PrintLog.objects.get(name="Hand logged")
+        self.assertEqual(log.printer, self.printer)
+        self.assertFalse(log.auto_logged)
+
+    def test_manual_entry_without_printer_leaves_it_blank(self):
+        self.client.post(reverse("manual-entry"), {
+            "name": "No printer", "printed_at": "2026-12-25 10:00",
+            "grams_used": ["12"], "slicer_hex": ["#FF0000"], "printer": "",
+        })
+        self.assertIsNone(PrintLog.objects.get(name="No printer").printer)
+
+    def test_gcode_upload_saves_printer(self):
+        upload = SimpleUploadedFile("cube.gcode", _MULTI_COLOR_GCODE, content_type="text/plain")
+        self.client.post(reverse("log-print"), {"source_file": upload, "printer": str(self.printer.pk)})
+        log = PrintLog.objects.get(name="cube.gcode")
+        self.assertEqual(log.printer, self.printer)
+        self.assertFalse(log.auto_logged)
+
+    def test_history_edit_sets_and_clears_printer(self):
+        log = PrintLog.objects.create(name="Fix me", printed_at=timezone.now(), source="manual", status="confirmed")
+        html = self.client.get(reverse("print-history")).content.decode()
+        self.assertIn(reverse("print-printer-edit", args=[log.pk]), html)
+
+        self.client.post(reverse("print-printer-edit", args=[log.pk]), {"printer": str(self.printer.pk)})
+        log.refresh_from_db()
+        self.assertEqual(log.printer, self.printer)
+        self.assertFalse(log.auto_logged)
+
+        self.client.post(reverse("print-printer-edit", args=[log.pk]), {"printer": ""})
+        log.refresh_from_db()
+        self.assertIsNone(log.printer)

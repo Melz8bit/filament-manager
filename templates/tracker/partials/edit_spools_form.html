@@ -1,5 +1,22 @@
 <div id="edit-spools-form-{% if mobile %}mobile-{% endif %}{{ print.pk }}"
      class="{% if mobile %}{% if edit_pk != print.pk %}hidden {% endif %}mt-2{% endif %} text-left">
+    {% if printers %}
+    <form method="post" action="{% url 'print-printer-edit' print.pk %}" class="flex items-center gap-2 mb-3">
+        {% csrf_token %}
+        <label class="text-xs text-gray-600 dark:text-gray-400 flex-shrink-0">Printer</label>
+        <select name="printer"
+                class="flex-1 min-w-0 rounded-md border-gray-300 shadow-sm text-xs focus:border-indigo-500 focus:ring-indigo-500 dark:border-gray-600 bg-white text-gray-900 dark:bg-gray-900 dark:text-gray-100">
+            <option value="">— Not recorded —</option>
+            {% for printer in printers %}
+            <option value="{{ printer.pk }}" {% if printer.pk == print.printer_id %}selected{% endif %}>{{ printer.name }}</option>
+            {% endfor %}
+        </select>
+        <button type="submit"
+                class="flex-shrink-0 rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-700 transition-colors">
+            Save
+        </button>
+    </form>
+    {% endif %}
     <p class="text-xs text-gray-600 dark:text-gray-400 mb-2">
         Wrong spool credited? Correct it per slot — inventory is adjusted automatically.
     </p>

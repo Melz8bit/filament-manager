@@ -88,7 +88,7 @@
                     </div>
                 </div>
                 <div class="text-right flex-shrink-0">
-                    <p class="text-xs text-gray-400 dark:text-gray-500">{{ print.printed_at|date:"M j, Y" }}</p>
+                    <p class="text-xs text-gray-400 dark:text-gray-500">{{ print.printed_at|date:"M j, Y" }}{% if print.printer %} · {{ print.printer.name }}{% endif %}</p>
                     <p class="mt-0.5 text-sm font-medium text-gray-700 dark:text-gray-300">{{ print.total_grams_used|floatformat:1 }}g</p>
                 </div>
             </a>

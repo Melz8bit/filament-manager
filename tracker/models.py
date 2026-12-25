@@ -1,3 +1,4 @@
+from datetime import timedelta
 from decimal import Decimal
 
 from django.db import models
@@ -90,7 +91,11 @@ class PrintLog(models.Model):
     notes = models.TextField(blank=True)
     printer = models.ForeignKey(
         "Printer", null=True, blank=True, on_delete=models.SET_NULL,
-        help_text="Set only for prints auto-created from a printer's live feed — lets a later failure be matched back to this entry.",
+        help_text="Which printer ran this print — set automatically for prints logged from a printer's live feed, or picked by hand.",
+    )
+    auto_logged = models.BooleanField(
+        default=False,
+        help_text="Created from a printer's live feed. Only these are auto-failed when that printer reports a failure.",
     )
     failed_at_layer = models.PositiveIntegerField(null=True, blank=True)
     failed_total_layers = models.PositiveIntegerField(null=True, blank=True)
@@ -191,6 +196,7 @@ class Printer(models.Model):
     current_layer = models.PositiveIntegerField(null=True, blank=True)
     total_layers = models.PositiveIntegerField(null=True, blank=True)
     progress_percent = models.FloatField(null=True, blank=True)
+    remaining_minutes = models.PositiveIntegerField(null=True, blank=True)
     nozzle_temp = models.FloatField(null=True, blank=True)
     bed_temp = models.FloatField(null=True, blank=True)
     ams_trays = models.JSONField(default=list, blank=True)
@@ -208,6 +214,22 @@ class Printer(models.Model):
     @property
     def is_printing(self):
         return self.gcode_state in ("RUNNING", "PAUSE")
+
+    @property
+    def remaining_display(self):
+        """Printer-reported time left as "1h 23m" / "45m", or "" when unknown."""
+        if self.remaining_minutes is None:
+            return ""
+        hours, minutes = divmod(self.remaining_minutes, 60)
+        return f"{hours}h {minutes}m" if hours else f"{minutes}m"
+
+    @property
+    def finish_eta(self):
+        """When the print should finish, counted from the snapshot the time-left came
+        from (not from now), so a stale snapshot doesn't push the estimate later."""
+        if self.remaining_minutes is None or self.last_seen_at is None:
+            return None
+        return self.last_seen_at + timedelta(minutes=self.remaining_minutes)
 
 
 class PrinterSlotAssignment(models.Model):

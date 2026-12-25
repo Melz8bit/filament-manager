@@ -34,6 +34,12 @@
                 </div>
             </div>
             {% endif %}
+            {% if printer.remaining_display %}
+            <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                <span class="font-medium text-gray-700 dark:text-gray-300">{{ printer.remaining_display }} left</span>
+                {% if printer.finish_eta %}· done around {{ printer.finish_eta|date:"g:i A" }}{% endif %}
+            </p>
+            {% endif %}
             {% endif %}
 
             {% if printer.is_connected %}

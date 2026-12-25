@@ -17,6 +17,7 @@ def extract_status_fields(merged):
         "current_layer": p.get("layer_num"),
         "total_layers": p.get("total_layer_num"),
         "progress_percent": p.get("mc_percent"),
+        "remaining_minutes": p.get("mc_remaining_time"),
         "nozzle_temp": p.get("nozzle_temper"),
         "bed_temp": p.get("bed_temper"),
         "ams_trays": extract_ams_trays(merged),
