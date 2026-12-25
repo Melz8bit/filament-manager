@@ -15,6 +15,7 @@
   - [ ] Assign the External slot's spool on the Printers tab for both printers
   - [ ] Verify live: first auto-logged multi-color print charges the right spools via the printer's AMS mapping (`.bbl` sidecar, fixed 2026-12-21 in `e1fdaa3`)
   - [ ] Assign a spool to the A1 Mini's Slot 2 on the Printers tab
+  - [ ] Check P1S Slot 4: printer reports it empty but the Printers tab still maps SUNLU Red FT-2MKTWK — clear it if the spool was removed
   - [ ] Optional: manual Fail form (`PrintFailedView`) still credits continuation spools proportionally — switch to backup-first like auto-fail
   - [ ] Optional: assignment screen allows only one overflow spool per slot (can't combine a partial AMS backup + a third spool)
   **History — Stage 2 build notes (commit `7d9686d`):** `tracker/bambu_ftp.py` (FTPS fetch, stem-matches the gcode filename against the printer's `cache/` listing since the live-reported filename never matches the on-disk one exactly), `tracker/auto_print.py` (`auto_create_print_log()` — fetches + parses the sliced file, creates a `pending_assignment` PrintLog/PrintSpool), wired into `printer_listener.py`'s MQTT handler via `is_fresh_print_start()` (fires once on a genuine RUNNING transition, not on resume-from-pause or reconnect-mid-print). Found and fixed a real pre-existing bug in `parse_gcode()` along the way: single-color prints never emit the per-slot `; filament used [g]` line, only a colon-separated total — silently returned zero results for any single-color print (affected manual `.gcode` uploads too, not just Stage 2) — already deployed separately in `e94e2e6`.
@@ -91,6 +92,8 @@
 - [x] Inventory: low-stock filter and dashboard exclude spools with a well-stocked sibling
 - [x] Dashboard Low Stock card hides empty spools the inventory hides (2026-12-21) — shared `_visible_spools()`/`_low_stock()` helpers in `views.py`
 - [x] Dashboard: Recent Prints moved to a full-width card right below the stat strip (2026-12-21)
+- [x] Printers page: time left + estimated finish per printing printer (2026-12-25, `78dc535`) — `Printer.remaining_minutes` from `mc_remaining_time`
+- [x] Printer name on Print History + dashboard Recent Prints; optional Printer picker on Log a Print, Manual Entry and the History edit panel (2026-12-25, `78dc535`). `PrintLog.auto_logged` flag keeps auto-fail to prints the listener created
 - [x] Inventory: grouped view (Cards / Grouped toggle, persists in session)
 - [x] Docker deployment files: Dockerfile, compose.yml, .dockerignore
 
