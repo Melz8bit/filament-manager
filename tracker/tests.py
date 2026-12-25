@@ -1899,3 +1899,41 @@ class PrinterPickerTests(TestCase):
         self.client.post(reverse("print-printer-edit", args=[log.pk]), {"printer": ""})
         log.refresh_from_db()
         self.assertIsNone(log.printer)
+
+
+class InstallableAppTests(TestCase):
+    """Chrome needs a public manifest and a service worker with a fetch handler
+    before it offers a real install (not a home-screen shortcut)."""
+
+    def test_manifest_is_public_and_complete(self):
+        response = self.client.get(reverse("web-manifest"))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "application/manifest+json")
+        manifest = response.json()
+        self.assertEqual(manifest["display"], "standalone")
+        self.assertEqual(manifest["start_url"], "/")
+        self.assertNotIn("prefer_related_applications", manifest)
+        sizes = {icon["sizes"] for icon in manifest["icons"]}
+        self.assertEqual(sizes, {"192x192", "512x512"})
+
+    def test_service_worker_is_public_with_root_scope_and_fetch_handler(self):
+        response = self.client.get(reverse("service-worker"))
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response["Content-Type"].startswith("application/javascript"))
+        self.assertEqual(response["Service-Worker-Allowed"], "/")
+        body = response.content.decode()
+        self.assertIn('addEventListener("fetch"', body)
+        self.assertIn(reverse("offline"), body)
+
+    def test_offline_page_is_public(self):
+        self.assertEqual(self.client.get(reverse("offline")).status_code, 200)
+
+    def test_manifest_linked_in_head_of_login_and_app_pages(self):
+        login = self.client.get(reverse("login")).content.decode()
+        self.client.force_login(User.objects.create_user(username="installer", password="pw"))
+        dashboard = self.client.get(reverse("dashboard")).content.decode()
+        for html in (login, dashboard):
+            head = html.split("</head>")[0]
+            self.assertIn('rel="manifest"', head)
+            self.assertIn(reverse("service-worker"), head)
+        self.assertIn("data-install-app", dashboard)

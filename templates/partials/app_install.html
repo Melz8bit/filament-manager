@@ -1,0 +1,25 @@
+{% load static %}<link rel="manifest" href="{% url 'web-manifest' %}">
+<meta name="theme-color" content="#4338ca">
+<link rel="apple-touch-icon" href="{% static 'app-icon-192.png' %}">
+<script>
+    if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("{% url 'service-worker' %}", {scope: "/"});
+    }
+    // Chrome fires this once the site meets its install rules; the button then
+    // installs straight from the manifest (a real app, not a home-screen shortcut).
+    window.addEventListener("beforeinstallprompt", function (event) {
+        event.preventDefault();
+        window.ftInstallPrompt = event;
+        document.querySelectorAll("[data-install-app]").forEach(function (el) { el.classList.remove("hidden"); });
+    });
+    window.addEventListener("appinstalled", function () {
+        window.ftInstallPrompt = null;
+        document.querySelectorAll("[data-install-app]").forEach(function (el) { el.classList.add("hidden"); });
+    });
+    function ftInstallApp() {
+        if (window.ftInstallPrompt) {
+            window.ftInstallPrompt.prompt();
+            window.ftInstallPrompt = null;
+        }
+    }
+</script>

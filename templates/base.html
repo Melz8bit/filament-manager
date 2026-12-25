@@ -10,6 +10,7 @@
     <meta name="csrf-token" content="{{ csrf_token }}">
     <link rel="icon" type="image/png" href="{% static 'filament-icon.png' %}">
     <link rel="stylesheet" href="{% static 'css/main.css' %}">
+    {% include "partials/app_install.html" %}
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/flatpickr/dist/flatpickr.min.css">
     <style>
         .flatpickr-day.selected,
@@ -227,6 +228,10 @@
                     <!-- Right: desktop user info + sign out; mobile hamburger -->
                     <div class="flex items-center justify-center gap-3">
                         {% if user.is_authenticated %}
+                        <button type="button" data-install-app onclick="ftInstallApp()"
+                            class="hidden rounded-md bg-white px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 transition-colors">
+                            Install app
+                        </button>
                         <a href="{% url 'account' %}" class="text-indigo-200 text-sm hidden sm:block hover:text-white transition-colors dark:text-indigo-300">{{ user.username }}</a>
                         <form method="post" action="{% url 'theme-toggle' %}" class="contents">
                             {% csrf_token %}

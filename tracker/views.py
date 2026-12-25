@@ -12,13 +12,15 @@ from django.views.decorators.http import require_POST
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib import messages
 from django.core.files.base import ContentFile
-from django.http import HttpResponse, Http404
+from django.http import HttpResponse, Http404, JsonResponse
 from django.shortcuts import render, get_object_or_404, redirect
 from django.urls import reverse, reverse_lazy
 from urllib.parse import urlencode
 from django.utils import timezone
 from django.utils.html import format_html
+from django.templatetags.static import static
 from django.views import View
+from django.views.decorators.cache import cache_control
 from django.contrib.auth.views import PasswordChangeView
 from django.views.generic import ListView, CreateView, UpdateView
 
@@ -1658,3 +1660,41 @@ class ManualEntryView(LoginRequiredMixin, View):
             )
 
         return redirect("spool-assignment", pk=print_log.pk)
+
+
+# --- Installable app (Android/Chrome) -------------------------------------------
+# All three are public: browsers fetch the manifest and service worker without
+# cookies, and none of them holds anything private.
+
+@cache_control(max_age=3600)
+def web_manifest(request):
+    return JsonResponse({
+        "id": "/",
+        "name": "Filament Tracker",
+        "short_name": "Filament",
+        "start_url": "/",
+        "scope": "/",
+        "display": "standalone",
+        "theme_color": "#4338ca",
+        "background_color": "#f3f4f6",
+        "icons": [
+            {"src": static(f"app-icon-{size}.png"), "sizes": f"{size}x{size}", "type": "image/png", "purpose": purpose}
+            for size in (192, 512) for purpose in ("any", "maskable")
+        ],
+    }, content_type="application/manifest+json")
+
+
+@cache_control(no_cache=True)
+def service_worker(request):
+    """Chrome only offers its Install prompt when a service worker with a fetch
+    handler controls the page. This one goes to the network for everything and only
+    steps in when a page can't load at all, showing an offline notice. It never
+    caches signed-in pages."""
+    response = render(request, "tracker/service_worker.js", {"offline_url": reverse("offline")},
+                      content_type="application/javascript")
+    response["Service-Worker-Allowed"] = "/"
+    return response
+
+
+def offline(request):
+    return render(request, "tracker/offline.html")

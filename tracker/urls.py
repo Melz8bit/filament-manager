@@ -3,6 +3,9 @@ from . import views
 
 urlpatterns = [
     path("", views.dashboard, name="dashboard"),
+    path("manifest.webmanifest", views.web_manifest, name="web-manifest"),
+    path("sw.js", views.service_worker, name="service-worker"),
+    path("offline/", views.offline, name="offline"),
     path("inventory/", views.SpoolListView.as_view(), name="spool-list"),
     path("inventory/add/", views.SpoolCreateView.as_view(), name="spool-add"),
     path(

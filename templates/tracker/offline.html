@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#4338ca">
+    <title>Offline — Filament Tracker</title>
+    <style>
+        body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+               font-family: system-ui, sans-serif; background: #f3f4f6; color: #111827; text-align: center; }
+        button { margin-top: 1rem; padding: .6rem 1.2rem; border: 0; border-radius: .5rem;
+                 background: #4338ca; color: #fff; font-size: 1rem; }
+        p { color: #6b7280; }
+    </style>
+</head>
+<body>
+    <div>
+        <h1>You're offline</h1>
+        <p>Filament Tracker can't reach the server right now.</p>
+        <button onclick="location.reload()">Try again</button>
+    </div>
+</body>
+</html>
