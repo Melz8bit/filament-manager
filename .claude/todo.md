@@ -94,6 +94,7 @@
 - [x] Dashboard: Recent Prints moved to a full-width card right below the stat strip (2026-12-21)
 - [x] Printers page: time left + estimated finish per printing printer (2026-12-25, `78dc535`) — `Printer.remaining_minutes` from `mc_remaining_time`
 - [x] Printer name on Print History + dashboard Recent Prints; optional Printer picker on Log a Print, Manual Entry and the History edit panel (2026-12-25, `78dc535`). `PrintLog.auto_logged` flag keeps auto-fail to prints the listener created
+- [x] Installable from Chrome on Android (2026-12-25, `cd11f4c`) — manifest + icons, root-scoped service worker with a fetch handler (network-first, offline notice only), Install app button in the top bar. Confirmed installed on the user's phone with the purple icon
 - [x] Inventory: grouped view (Cards / Grouped toggle, persists in session)
 - [x] Docker deployment files: Dockerfile, compose.yml, .dockerignore
 
